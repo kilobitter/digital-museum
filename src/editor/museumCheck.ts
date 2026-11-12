@@ -7,12 +7,15 @@ import { closestPointOnSegment, wallDirection, wallLength, workPlacement } from 
 import { hasLabel, labelLayout, plaqueDirection, plaqueSpan, type LabelLayout, type MeasureText } from '../shared/labelLayout';
 import { PLAYER_RADIUS, computeFloorBounds, pushOut, segmentSegmentDistance } from '../viewer/collision';
 import { wallEnds, wallSpans } from '../viewer/wallJoints';
+import { paintingHitsWindow, rectsOverlap, windowRect, windowSpan, windowsOverlap } from '../shared/windows';
+import { wallsThrough } from './doorway';
 import { computeWarnings, findMedia, findWall, imageHeight, workLabel } from './model';
 
 export type CheckSeverity = 'problem' | 'warning' | 'info';
 /** `area` and `spawn` are there because the museum's own warnings (computeWarnings) can point at them. */
 export type CheckTarget =
   | { type: 'work' | 'wall' | 'zone' | 'area'; id: string }
+  | { type: 'window'; wallId: string; id: string }
   | { type: 'spawn' }
   | { type: 'point'; x: number; y: number };
 export interface CheckItem {
@@ -449,9 +452,10 @@ function overlapItems(m: Museum, placed: Placed[]): CheckItem[] {
   // everything the editor's own Warnings panel says
   for (const w of computeWarnings(m)) {
     const t = w.target;
-    const target: CheckTarget | undefined = t.type === 'settings' ? undefined : t.type === 'spawn' ? { type: 'spawn' } : { type: t.type, id: t.id };
+    const target: CheckTarget | undefined = t.type === 'settings' ? undefined : t.type === 'spawn' ? { type: 'spawn' } : t.type === 'window' ? { type: 'window', wallId: t.wallId, id: t.id } : { type: t.type, id: t.id };
     let at: Vec2 | undefined;
     if (t.type === 'work') at = placed.find((p) => p.work.id === t.id)?.center;
+    else if (t.type === 'window') at = windowCentre(m, t.wallId, t.id);
     items.push({ kind: w.kind, severity: 'warning', message: w.message, target, at });
   }
 
@@ -486,7 +490,60 @@ function overlapItems(m: Museum, placed: Placed[]): CheckItem[] {
   return items;
 }
 
-// ---------- 5. missing artists ----------
+// ---------- 5. windows ----------
+
+/** Plan position of a window's centre (on the wall's centre line). */
+function windowCentre(m: Museum, wallId: string, id: string): Vec2 | undefined {
+  const wall = findWall(m, wallId), win = wall?.windows?.find((x) => x.id === id);
+  if (!wall || !win) return undefined;
+  const d = wallDirection(wall);
+  return { x: wall.a.x + d.x * win.t, y: wall.a.y + d.y * win.t };
+}
+
+function windowItems(m: Museum, placed: Placed[]): CheckItem[] {
+  const items: CheckItem[] = [];
+  for (const wall of m.walls) {
+    const wins = wall.windows;
+    if (!wins?.length || wallLength(wall) === 0) continue;
+    const dir = wallDirection(wall);
+    const onWall = placed.filter((p) => p.wall.id === wall.id);
+    wins.forEach((win, i) => {
+      const target: CheckTarget = { type: 'window', wallId: wall.id, id: win.id };
+      const at = windowCentre(m, wall.id, win.id);
+      const where = `at ${metres(win.t)} m on wall ${wall.id}`;
+      const name = `The window ${where}`;
+      for (const other of wins.slice(i + 1))
+        if (windowsOverlap(win, other))
+          items.push({ kind: 'window-overlap', severity: 'problem', message: `${name} overlaps another window (at ${metres(other.t)} m)`, target, at });
+      for (const p of onWall) {
+        if (paintingHitsWindow(p.work, p.h, win))
+          items.push({ kind: 'window-painting', severity: 'problem', message: `${name} overlaps the painting "${workLabel(m, p.work)}"`, target, at });
+        if (p.layout && p.span) {
+          const bottom = p.work.centerHeight - p.h / 2;
+          if (rectsOverlap({ t0: p.span.from, t1: p.span.to, y0: bottom, y1: bottom + p.layout.h }, windowRect(win)))
+            items.push({ kind: 'window-label', severity: 'warning', message: `The label of "${workLabel(m, p.work)}" overlaps the window ${where}`, target, at });
+        }
+      }
+      // another wall right behind this one (back to back, or on the same line) without a window over the same stretch
+      if (!at) return;
+      const span = windowSpan(win);
+      for (const behind of wallsThrough(m, wall.id, dir, at)) {
+        const bd = wallDirection(behind.wall);
+        const covered = (behind.wall.windows ?? []).some((bw) => {
+          const s = windowSpan(bw);
+          const proj = (t: number) => (behind.wall.a.x + bd.x * t - wall.a.x) * dir.x + (behind.wall.a.y + bd.y * t - wall.a.y) * dir.y;
+          const lo = Math.min(proj(s.t0), proj(s.t1)), hi = Math.max(proj(s.t0), proj(s.t1));
+          return lo <= span.t0 + 0.05 && hi >= span.t1 - 0.05;
+        });
+        if (!covered)
+          items.push({ kind: 'window-blocked-behind', severity: 'warning', message: `${name} opens onto the back of wall ${behind.wall.id}, which has no window there`, target, at });
+      }
+    });
+  }
+  return items;
+}
+
+// ---------- 6. missing artists ----------
 
 function artistItems(m: Museum): CheckItem[] {
   const items: CheckItem[] = [];
@@ -521,6 +578,7 @@ export function checkMuseum(m: Museum, measure: MeasureText): CheckReport {
     ...doorwayItems(m, gaps),
     ...labelItems(m, placed),
     ...overlapItems(m, placed),
+    ...windowItems(m, placed),
     ...artistItems(m),
   ];
   items.sort((a, b) => ORDER[a.severity] - ORDER[b.severity]); // stable: order of discovery within a severity

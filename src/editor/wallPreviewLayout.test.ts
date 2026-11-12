@@ -53,3 +53,29 @@ describe('wallPreviewLayout', () => {
     expect(l.floor - l.wallTop).toBeCloseTo((3 / 20) * l.painting.w);
   });
 });
+
+describe('wallPreviewLayout: windows', () => {
+  const base2 = { wallHeight: 3, width: 1.2, height: 0.9, centerHeight: 1.5 };
+  it('no windows, no outlines', () => expect(wallPreviewLayout(base2).windows).toEqual([]));
+  it('a window beside the painting is drawn to scale, in line with the wall edges', () => {
+    const l = wallPreviewLayout({ ...base2, windows: [{ dx0: 1, dx1: 2, y0: 0.9, y1: 2.3 }] });
+    const scale = (l.floor - l.wallTop) / 3;
+    expect(l.windows).toHaveLength(1);
+    const w = l.windows[0];
+    expect(w.x).toBeCloseTo(PREVIEW_W / 2 + 1 * scale);
+    expect(w.w).toBeCloseTo(1 * scale);
+    expect(w.y).toBeCloseTo(l.floor - 2.3 * scale);
+    expect(w.h).toBeCloseTo(1.4 * scale);
+  });
+  it('is clipped to the preview and dropped when wholly outside it', () => {
+    const l = wallPreviewLayout({ ...base2, windows: [{ dx0: 0.9, dx1: 40, y0: 0.9, y1: 2.3 }, { dx0: 30, dx1: 31, y0: 0.9, y1: 2.3 }] });
+    expect(l.windows).toHaveLength(1);
+    expect(l.windows[0].x + l.windows[0].w).toBeCloseTo(PREVIEW_W);
+  });
+  it('does not change the wall or the painting', () => {
+    const a = wallPreviewLayout(base2), b = wallPreviewLayout({ ...base2, windows: [{ dx0: 1, dx1: 2, y0: 0, y1: 9 }] });
+    expect(b.painting).toEqual(a.painting);
+    expect(b.wallTop).toBe(a.wallTop);
+    expect(b.floor).toBe(a.floor);
+  });
+});

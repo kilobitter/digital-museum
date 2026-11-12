@@ -2,8 +2,8 @@ import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, 
 import type { Museum, Vec2, ZoneShape } from '../shared/museum';
 import { closestPointOnSegment, wallDirection, wallLength, workPlacement } from '../shared/geometry';
 import {
-  addRoom, addWall, addZone, coincidentEndpoints, defaultWorkWidth, findHangTarget, findWork, findZone, hangWork, moveEndpoints, pickRandomPainting,
-  moveWall, moveZone, resizeCircle, resizeRect, round4, setSpawn, setWorkT, snapPoint, snapValue, updateZone, workLabel, type EndpointRef,
+  addRoom, addWall, addZone, coincidentEndpoints, defaultWorkWidth, findHangTarget, findWork, findZone, clampT, hangWork, moveEndpoints, pickRandomPainting, tryEditWork, windowHitBy, WINDOW_IN_THE_WAY,
+  moveWall, moveZone, resizeCircle, resizeRect, round4, setSpawn, snapPoint, snapValue, updateZone, workLabel, type EndpointRef,
 } from './model';
 import { hitTest, workSegment, worksAt, zoneHandles } from './hit';
 import { areaHandles, hitTestAreas } from './hit';
@@ -11,6 +11,7 @@ import {
   addArea, areaTag, fillRoom, findArea, SKY_BLUE, MIN_AREA_SIZE, moveArea, rectFromDrag, resizeAreaRect, snapAreaMove, snapAreaPoint, updateArea,
 } from './areaModel';
 import { cutDoorTarget, findDoorTarget } from './doorway';
+import { findWindow, findWindowTarget, placeWindow, tryEditWindow, type WindowOptions } from './windowModel';
 import {
   EMPTY_SEL, hasItem, itemsInRect, moveSelection, selCount, toggleItem, unionSel, type ItemRef, type MultiSel,
 } from './multiSelect';
@@ -39,6 +40,8 @@ interface Props {
   includeAreas: boolean;
   /** Door tool: gap width in metres. */
   doorWidth: number;
+  /** Window tool: size and glass of the next window. */
+  windowOptions: WindowOptions;
   selectedMediaId: string | null;
   /** Hang a randomly chosen painting on each click instead of the selected one. */
   randomHang: boolean;
@@ -66,6 +69,8 @@ type Drag =
   /** `press`: screen position, so a wobble during a click is not a drag. `next`: selected on release when it was a click (stacked works). */
   | { kind: 'work'; base: Museum; id: string; moved: boolean; press: Vec2; next: string | null; stack: string[] }
   | { kind: 'zone'; base: Museum; id: string; start: Vec2; moved: boolean }
+  /** `grab`: centre minus the pressed point along the wall, so the window does not jump to the cursor. */
+  | { kind: 'window'; base: Museum; wallId: string; id: string; moved: boolean; press: Vec2; grab: number }
   | { kind: 'handle'; base: Museum; id: string; handle: 'nw' | 'ne' | 'se' | 'sw' | 'radius'; moved: boolean }
   | { kind: 'spawn'; base: Museum; start: Vec2; moved: boolean }
   | { kind: 'spawnTool'; base: Museum; start: Vec2; moved: boolean }
@@ -83,6 +88,7 @@ function hitRef(h: ReturnType<typeof hitTest>): ItemRef | null {
   if (h.type === 'spawn') return { kind: 'spawn' };
   if (h.type === 'wallEnd' || h.type === 'wall') return { kind: 'wall', id: h.id };
   if (h.type === 'zoneHandle' || h.type === 'zone') return { kind: 'zone', id: h.id };
+  if (h.type === 'window') return { kind: 'window', wallId: h.wallId, id: h.id };
   return { kind: 'work', id: h.id };
 }
 function refSel(r: ItemRef): MultiSel {
@@ -362,6 +368,12 @@ export function Canvas(p: Props) {
             drag.current = { kind: 'work', base: m, id, moved: false, press: { x: e.clientX, y: e.clientY }, next: at >= 0 && stack.length > 1 ? stack[(at + 1) % stack.length] : null, stack };
             break;
           }
+          case 'window': {
+            p.onSelect({ type: 'window', wallId: hit.wallId, id: hit.id });
+            const wall = m.walls.find((x) => x.id === hit.wallId), win = findWindow(m, hit.wallId, hit.id);
+            if (wall && win) drag.current = { kind: 'window', base: m, wallId: hit.wallId, id: hit.id, moved: false, press: { x: e.clientX, y: e.clientY }, grab: win.t - closestPointOnSegment(pt, wall.a, wall.b).t };
+            break;
+          }
           case 'zone':
             p.onSelect({ type: 'zone', id: hit.id });
             drag.current = { kind: 'zone', base: m, id: hit.id, start: snapPoint(pt, grid), moved: false };
@@ -388,8 +400,27 @@ export function Canvas(p: Props) {
           return;
         }
         p.onChange(r.museum);
-        const n = r.removedWorks.length;
-        if (n > 0) p.onNotice(`${n} painting${n === 1 ? ' was' : 's were'} taken down to make room for the door. Undo (Ctrl/Cmd+Z) puts ${n === 1 ? 'it' : 'them'} back.`);
+        const n = r.removedWorks.length, nw = r.removedWindows.length;
+        if (n > 0 || nw > 0) {
+          const gone = [n > 0 ? `${n} painting${n === 1 ? '' : 's'}` : '', nw > 0 ? `${nw} window${nw === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
+          p.onNotice(`${gone} ${n + nw === 1 ? 'was' : 'were'} taken down to make room for the door. Undo (Ctrl/Cmd+Z) puts ${n + nw === 1 ? 'it' : 'them'} back.`);
+        }
+        break;
+      }
+      case 'window': {
+        const t = findWindowTarget(m, pt, tol, p.windowOptions);
+        if (!t) {
+          p.onNotice('Click on a wall to put in a window.');
+          return;
+        }
+        const r = placeWindow(m, t, p.windowOptions);
+        if (!r.ok) {
+          p.onNotice(r.reason);
+          return;
+        }
+        p.onChange(r.museum);
+        p.onSelect({ type: 'window', ...r.placed[0] });
+        if (r.skipped > 0) p.onNotice(`${r.skipped} window${r.skipped === 1 ? '' : 's'} in the wall${r.skipped === 1 ? '' : 's'} behind could not be put in (something is in the way or the wall is too short).`);
         break;
       }
       case 'wall': {
@@ -451,6 +482,10 @@ export function Canvas(p: Props) {
           return;
         }
         const r = hangWork(m, mediaId, { ...target, t: round4(snapValue(target.t, 0.05)) });
+        if (!r && windowHitBy(m, { wallId: target.wallId, mediaId, t: round4(snapValue(target.t, 0.05)), centerHeight: 1.5, width: defaultWorkWidth(wallLength(m.walls.find((x) => x.id === target.wallId)!)) })) {
+          p.onNotice(WINDOW_IN_THE_WAY);
+          return;
+        }
         if (r) {
           p.onChange(r.museum);
           p.onSelect({ type: 'work', id: r.id });
@@ -508,8 +543,22 @@ export function Canvas(p: Props) {
         if (!w || !wall) return;
         if (!d.moved && Math.hypot(e.clientX - d.press.x, e.clientY - d.press.y) <= BOX_MIN_PX) return;
         const t = closestPointOnSegment(pt, wall.a, wall.b).t;
+        // a position over a window is not taken: the painting stays at the last one that was fine
+        const next = tryEditWork(base, d.id, { t: clampT(wall, w.width, snapValue(t, 0.05)) });
+        if (!next.ok) return;
         d.moved = true;
-        p.onPreview(setWorkT(base, d.id, snapValue(t, 0.05)));
+        p.onPreview(next.museum);
+        break;
+      }
+      case 'window': {
+        const wall = base.walls.find((x) => x.id === d.wallId);
+        if (!wall) return;
+        if (!d.moved && Math.hypot(e.clientX - d.press.x, e.clientY - d.press.y) <= BOX_MIN_PX) return;
+        const t = closestPointOnSegment(pt, wall.a, wall.b).t + d.grab;
+        const next = tryEditWindow(base, d.wallId, d.id, { t: snapValue(t, 0.05) });
+        if (!next.ok) return; // over a painting or another window: stay at the last position that was fine
+        d.moved = true;
+        p.onPreview(next.museum);
         break;
       }
       case 'zone': {
@@ -668,6 +717,10 @@ export function Canvas(p: Props) {
   );
   const doorT = tool === 'door' && cursor ? findDoorTarget(m, cursor, tol, p.doorWidth) : null;
   const doorWall = doorT && m.walls.find((w) => w.id === doorT.wallId);
+  const winT = tool === 'window' && cursor ? findWindowTarget(m, cursor, tol, p.windowOptions) : null;
+  const winWall = winT && m.walls.find((w) => w.id === winT.wallId);
+  const selWindowKey = selection?.type === 'window' ? `${selection.wallId}/${selection.id}` : null;
+  const winSet = new Set(p.multi.windows.map((r) => `${r.wallId}/${r.id}`));
   const selWall = selection?.type === 'wall' ? m.walls.find((w) => w.id === selection.id) : undefined;
   const selZone = selection?.type === 'zone' ? findZone(m, selection.id) : undefined;
   const ghostMediaId = p.randomHang ? m.media.find((x) => x.kind === 'image')?.id ?? null : p.selectedMediaId;
@@ -809,6 +862,28 @@ export function Canvas(p: Props) {
           (['a', 'b'] as const).map((end) => <circle key={`${w.id}${end}`} className="endpoint" cx={w[end].x} cy={w[end].y} r={3 * px} />),
         )}
 
+        {m.walls.map((w) => {
+          if (!w.windows?.length) return null;
+          const d = wallDirection(w);
+          const len = wallLength(w);
+          const hn = th / 2;
+          return w.windows.map((win) => {
+            const t0 = Math.max(0, win.t - win.width / 2), t1 = Math.min(len, win.t + win.width / 2);
+            if (t1 <= t0) return null;
+            const P = (t: number, o: number) => ({ x: w.a.x + d.x * t - d.y * o, y: w.a.y + d.y * t + d.x * o });
+            const a = P(t0, 0), b = P(t1, 0);
+            const sel = winSet.has(`${w.id}/${win.id}`) || selWindowKey === `${w.id}/${win.id}`;
+            return (
+              <g key={`${w.id}/${win.id}`} className={'window' + (win.glass ? ' glass' : '') + (sel ? ' selected' : '')}>
+                <line className="window-gap" x1={a.x} y1={a.y} x2={b.x} y2={b.y} strokeWidth={th * 1.04} />
+                {[t0, t1].map((t) => <line key={t} className="window-edge" x1={P(t, -hn).x} y1={P(t, -hn).y} x2={P(t, hn).x} y2={P(t, hn).y} />)}
+                {win.glass && <line className="window-pane" x1={a.x} y1={a.y} x2={b.x} y2={b.y} />}
+                {sel && <line className="window-halo" x1={a.x} y1={a.y} x2={b.x} y2={b.y} strokeWidth={th * 1.8} />}
+              </g>
+            );
+          });
+        })}
+
         {m.works.map((w) => {
           const wall = m.walls.find((x) => x.id === w.wallId);
           if (!wall) return null;
@@ -873,7 +948,8 @@ export function Canvas(p: Props) {
           const n = { x: -(wall.b.y - wall.a.y), y: wall.b.x - wall.a.x };
           const nl = Math.hypot(n.x, n.y) || 1;
           const ox = (n.x / nl) * ghost.side * 0.05, oy = (n.y / nl) * ghost.side * 0.05;
-          return <line className="work ghost" x1={seg.a.x + ox} y1={seg.a.y + oy} x2={seg.b.x + ox} y2={seg.b.y + oy} strokeWidth={0.1} />;
+          const blocked = !!windowHitBy(m, { wallId: wall.id, mediaId: ghostMediaId!, t: clampT(wall, width, round4(snapValue(ghost.t, 0.05))), centerHeight: 1.5, width });
+          return <line className={'work ghost' + (blocked ? ' bad' : '')} x1={seg.a.x + ox} y1={seg.a.y + oy} x2={seg.b.x + ox} y2={seg.b.y + oy} strokeWidth={0.1} />;
         })()}
         {doorT && doorWall && (
           doorT.line ? (
@@ -884,6 +960,16 @@ export function Canvas(p: Props) {
           ) : (
             <line className="door-gap bad" x1={doorWall.a.x} y1={doorWall.a.y} x2={doorWall.b.x} y2={doorWall.b.y} strokeWidth={th * 1.6} />
           )
+        )}
+        {winT && winWall && (
+          <>
+            {[winT.main, ...winT.partners].map((q, i) => {
+              const wl = m.walls.find((x) => x.id === q.wallId);
+              if (!wl) return null;
+              if (!q.line) return i === 0 ? <line key={q.wallId} className="door-gap bad" x1={wl.a.x} y1={wl.a.y} x2={wl.b.x} y2={wl.b.y} strokeWidth={th * 1.6} /> : null;
+              return <line key={q.wallId} className={'door-gap' + (q.win ? '' : ' bad')} x1={q.line.a.x} y1={q.line.a.y} x2={q.line.b.x} y2={q.line.b.y} strokeWidth={th * 1.6} />;
+            })}
+          </>
         )}
         {box && <rect className="select-box" x={Math.min(box.a.x, box.b.x)} y={Math.min(box.a.y, box.b.y)} width={Math.abs(box.b.x - box.a.x)} height={Math.abs(box.b.y - box.a.y)} />}
         {tool === 'spawn' && cursor && !drag.current && <circle className="snap-dot" cx={snapPoint(cursor, grid).x} cy={snapPoint(cursor, grid).y} r={5 * px} />}

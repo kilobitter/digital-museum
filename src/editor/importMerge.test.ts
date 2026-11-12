@@ -311,7 +311,7 @@ describe('placement', () => {
     expect(r.museum.walls).toHaveLength(4);
     expect(r.museum.areas).toHaveLength(1);
     expect(r.museum.media).toHaveLength(1 + 6);
-    expect(r.selection).toEqual({ walls: [], works: [], zones: [], areas: [], spawn: false });
+    expect(r.selection).toEqual({ walls: [], works: [], zones: [], areas: [], windows: [], spawn: false });
   });
 });
 

@@ -12,6 +12,7 @@ import { applyWallGradient, doorHeaderGeometry, wallGeometry } from './wallGeome
 import { wallEnds, wallPieces, wallSpans } from './wallJoints';
 import { wallHeightProfile } from '../shared/roomHeights';
 import { contactShadowGeometry, contactShadowMaterial } from './contactShadows';
+import { glassGeometry, glassMaterial, pieceCuts, wallWindowCuts, windowedPieceGeometries, type WindowCut } from './windowGeometry';
 
 export const FRAME_DEPTH = 0.01; // frame back is flush with the wall face
 export const WORK_OFFSET = FRAME_DEPTH + 0.002; // image/label sit clearly in front of the frame front (~1.2 cm off the wall)
@@ -182,6 +183,17 @@ export async function buildMuseumScene(
     return entry;
   };
   const gradientHeightOf = (pieces: { top: number }[]) => Math.max(...pieces.map((p) => p.top)); // one colour ramp along the whole wall
+  // Windows: the openings that are drawn (clipped to the wall; overlapping ones skipped with a warning), and the glass panes.
+  const windowCuts = new Map<string, WindowCut[]>();
+  const panes: { wall: Wall; a: number; b: number; y0: number; y1: number }[] = [];
+  const warnWindow = (msg: string) => {
+    console.warn('[museum]', msg);
+    warnings.push(msg);
+  };
+  for (const w of museum.walls) {
+    const cuts = wallWindowCuts(w, warnWindow);
+    if (cuts.length) windowCuts.set(w.id, cuts);
+  }
   for (const w of museum.walls) {
     const d = wallDirection(w);
     const f = effectiveFinish(museum, w);
@@ -194,7 +206,17 @@ export async function buildMuseumScene(
     const lo = pieces[0].from, hi = pieces[pieces.length - 1].to;
     const gradientHeight = gradientHeightOf(pieces);
     q.setFromAxisAngle(up, -Math.atan2(d.y, d.x));
+    const cuts = windowCuts.get(w.id);
     for (const sp of pieces) {
+      const here = cuts ? pieceCuts(cuts, sp.from, sp.to, sp.top) : [];
+      if (here.length) {
+        entry.geos.push(...windowedPieceGeometries({
+          wall: w, piece: sp, cuts: here, thickness: T, tileSize: f.tileSize, lo, hi,
+          gradient: f.colorTop ? { bottom: f.color, top: f.colorTop, height: gradientHeight } : null,
+        }));
+        for (const c of here) if (c.glass) panes.push({ wall: w, a: c.a, b: c.b, y0: c.y0, y1: c.y1 });
+        continue;
+      }
       const geo = wallGeometry(sp.to - sp.from, sp.top, T, f.tileSize, { start: sp.capFrom, end: sp.capTo }, { front: sp.from - lo, back: hi - sp.to }, { start: sp.stepFrom, end: sp.stepTo });
       if (f.colorTop) applyWallGradient(geo, sp.top, f.color, f.colorTop, gradientHeight);
       const mid = (sp.from + sp.to) / 2;
@@ -215,6 +237,17 @@ export async function buildMuseumScene(
   for (const { mat, geos } of wallMats.values()) {
     const g = merged(geos);
     if (g) group.add(new THREE.Mesh(g, mat));
+  }
+
+  // Glass panes of the windows: ONE mesh, only when some window has glass.
+  {
+    const g = glassGeometry(panes);
+    if (g) {
+      const mesh = new THREE.Mesh(g, glassMaterial());
+      mesh.name = 'windowGlass';
+      mesh.renderOrder = 1;
+      group.add(mesh);
+    }
   }
 
   // Frames of every work: one mesh, always visible. Each is a solid box the full size of the work, so a painting
@@ -248,7 +281,7 @@ export async function buildMuseumScene(
 
   // Faked soft contact shadows (wall feet, ceiling joints, free ends, behind frames): ONE mesh, one draw call, no textures.
   if (options?.contactShadows !== false) {
-    const geo = contactShadowGeometry({ museum, pieces: wallPieceMap, ends, ceilings: ceilingGroups, slots, headers });
+    const geo = contactShadowGeometry({ museum, pieces: wallPieceMap, ends, ceilings: ceilingGroups, slots, headers, windows: windowCuts });
     if (geo) {
       const mesh = new THREE.Mesh(geo, contactShadowMaterial());
       mesh.name = 'contactShadows';

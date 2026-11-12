@@ -41,7 +41,7 @@ export function CheckPanel({ report, stale, onRun, onClose, onPick }: Props) {
       {report.items.length === 0 ? (
         <p className="check-clear">
           Nothing found. Checked: rooms and audio zones that cannot be walked to, doorways too narrow to walk through, labels that
-          stick out or run into a wall, overlapping paintings and labels, and paintings without an artist.
+          stick out or run into a wall, overlapping paintings and labels, windows that overlap a painting, a label or each other or open onto the back of a wall, and paintings without an artist.
         </p>
       ) : (
         GROUPS.map(({ severity, title }) => {

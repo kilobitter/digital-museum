@@ -7,11 +7,12 @@ import { CEILING_PEAK, CEILING_WIDTH, FLOOR_UNDER, FOOT_PEAK, FOOT_WIDTH, FRAME_
 import type { PaintingSlot } from './scene';
 import { decomposeCeiling, uncoveredSteps } from './surfaces';
 import { wallEnds, wallPieces, wallSpans } from './wallJoints';
+import { wallWindowCuts, type WindowCut } from './windowGeometry';
 
 const wall = (id: string, ax: number, ay: number, bx: number, by: number): Wall => ({ id, a: { x: ax, y: ay }, b: { x: bx, y: by } });
 const T = 0.2;
 
-function build(m: Museum, slots: PaintingSlot[] = [], withHeaders = false) {
+function build(m: Museum, slots: PaintingSlot[] = [], withHeaders = false, withWindows = false) {
   const ends = wallEnds(m.walls);
   const spans = wallSpans(m.walls, ends, T);
   const profiles = new Map(m.walls.map((w) => [w.id, wallHeightProfile(m, w)]));
@@ -20,7 +21,9 @@ function build(m: Museum, slots: PaintingSlot[] = [], withHeaders = false) {
   const plan = m.settings.ceiling ? decomposeCeiling(base, m.settings.ceilingFinish, m.areas, m.settings.wallHeight) : null;
   const ceilings = plan ? plan.groups : [];
   const headers = withHeaders && plan ? uncoveredSteps(plan.steps, m.walls, spans, T).filter((st) => st.wall).map((st) => ({ step: st, wall: st.wall! })) : [];
-  return contactShadowGeometry({ museum: m, pieces, ends, ceilings, slots, headers });
+  const windows = new Map<string, WindowCut[]>();
+  if (withWindows) for (const w of m.walls) windows.set(w.id, wallWindowCuts(w));
+  return contactShadowGeometry({ museum: m, pieces, ends, ceilings, slots, headers, windows: withWindows ? windows : undefined });
 }
 
 interface Tri { p: THREE.Vector3[]; a: number[]; n: THREE.Vector3; c: THREE.Vector3 }
@@ -460,3 +463,61 @@ describe('contactShadowGeometry: ceiling fans at exposed corners and free ends',
 // Taken from the code at commit 5562fe9 (before the ceiling fans).
 const FLOOR_COUNT = 444;
 const FLOOR_HASH = 2047821562;
+
+
+describe('contactShadowGeometry: windows (T19)', () => {
+  const win = (id: string, t: number, width: number, sill: number, height: number) => ({ id, t, width, sill, height });
+  const withWin = (...ws: ReturnType<typeof win>[]) => museumWith([{ ...wall('w', 0, 0, 6, 0), windows: ws }]);
+  const plain = build(museumWith([wall('w', 0, 0, 6, 0)]))!;
+  /** Triangles that reach into the open stretch x0..x1 along the wall. */
+  const across = (g: THREE.BufferGeometry, pick: (t: Tri) => boolean, x0 = 2.5, x1 = 3.5) =>
+    tris(g).filter((t) => pick(t) && Math.min(...t.p.map((p) => p.x)) < x1 - 1e-6 && Math.max(...t.p.map((p) => p.x)) > x0 + 1e-6);
+  const floorAt = (t: Tri) => horizontal(t) && t.n.y > 0 && t.p.every((p) => p.y < 0.01);
+  const sideOf = (side: number) => (t: Tri) => t.p.every((p) => p.z * side > 0);
+
+  it('a wall without windows: exactly the vertices the code before windows produced (462 for one wall, 1008 for a room)', () => {
+    expect(build(museumWith([wall('w', 0, 0, 6, 0)]), [], false, true)!.getAttribute('position').count).toBe(462);
+    const room = museumWith([wall('a', 0, 0, 6, 0), wall('b', 6, 0, 6, 4), wall('c', 6, 4, 0, 4), wall('d', 0, 4, 0, 0)]);
+    expect(build(room, [], false, true)!.getAttribute('position').count).toBe(1008);
+    expect(build(room)!.getAttribute('position').count).toBe(1008);
+  });
+  it('a window with a sill leaves the floor strips alone', () => {
+    const g = build(withWin(win('a', 3, 1, 0.9, 1.4)), [], false, true)!;
+    for (const side of [1, -1]) {
+      expect(across(plain, (t) => floorAt(t) && sideOf(side)(t)).length).toBeGreaterThan(0);
+      expect(across(g, (t) => floorAt(t) && sideOf(side)(t)).length).toBe(across(plain, (t) => floorAt(t) && sideOf(side)(t)).length);
+    }
+  });
+  it('sill 0: no floor strip or wall foot across the opening, on both faces, and strips on both sides of it', () => {
+    const g = build(withWin(win('a', 3, 1, 0, 2)), [], false, true)!;
+    for (const side of [1, -1]) {
+      const floor = (t: Tri) => floorAt(t) && sideOf(side)(t);
+      expect(across(plain, floor).length).toBeGreaterThan(0);
+      expect(across(g, floor)).toHaveLength(0);
+      expect(across(g, (t) => vertical(t) && sideOf(side)(t) && t.p.every((p) => p.y < 0.5))).toHaveLength(0); // the foot strip on the wall face
+      expect(across(g, floor, -1, 2.5 - 1e-3).length).toBeGreaterThan(0);
+      expect(across(g, floor, 3.5 + 1e-3, 7).length).toBeGreaterThan(0);
+    }
+  });
+  it('a window reaching the top: no ceiling strip across the opening, on both faces; the floor foot stays', () => {
+    const g = build(withWin(win('a', 3, 1, 1, 2)), [], false, true)!;
+    const atCeiling = (t: Tri) => t.p.every((p) => p.y > 2.65);
+    for (const side of [1, -1]) {
+      const strip = (t: Tri) => atCeiling(t) && sideOf(side)(t);
+      expect(across(plain, strip).length).toBeGreaterThan(0);
+      expect(across(g, strip)).toHaveLength(0);
+      expect(across(g, strip, -1, 2.5 - 1e-3).length).toBeGreaterThan(0);
+      expect(across(g, strip, 3.5 + 1e-3, 7).length).toBeGreaterThan(0);
+      expect(across(g, (t) => floorAt(t) && sideOf(side)(t)).length).toBe(across(plain, (t) => floorAt(t) && sideOf(side)(t)).length);
+    }
+  });
+  it('a window with a low sill cuts the wall foot strip down to the sill (nothing floats over the opening)', () => {
+    const g = build(withWin(win('a', 3, 1, 0.1, 1.5)), [], false, true)!;
+    const strip = across(g, (t) => vertical(t) && t.p.every((p) => Math.abs(Math.abs(p.z) - (T / 2 + GAP)) < 1e-6 && p.y < 0.5));
+    expect(strip.length).toBeGreaterThan(0);
+    for (const t of strip) for (const p of t.p) expect(p.y).toBeLessThanOrEqual(0.1 + 1e-6);
+  });
+  it('windows not passed to the geometry change nothing', () => {
+    expect(build(withWin(win('a', 3, 1, 0, 2)))!.getAttribute('position').count).toBe(462);
+  });
+});

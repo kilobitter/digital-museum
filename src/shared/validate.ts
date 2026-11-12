@@ -7,6 +7,7 @@ import {
   type Sky,
   type Wall,
   type WallFinish,
+  type WallWindow,
   type Work,
   type ZoneShape,
 } from './museum';
@@ -162,6 +163,35 @@ export function parseMuseum(
     }
     const w: Wall = { id: str(raw, 'id', p), a: vec(raw.a, `${p}.a`), b: vec(raw.b, `${p}.b`) };
     if (!legacy && raw.finish !== undefined) w.finish = finish(raw.finish, `${p}.finish`, true);
+    if (raw.windows !== undefined) {
+      if (!Array.isArray(raw.windows)) err(`${p}.windows`, 'expected an array');
+      else {
+        const seen = new Set<string>();
+        const list: WallWindow[] = raw.windows.map((rw, k) => {
+          const wp = `${p}.windows[${k}]`;
+          if (!isObj(rw)) {
+            err(wp, 'expected an object');
+            return { id: '', t: 0, width: 1, sill: 0, height: 1 };
+          }
+          const id = str(rw, 'id', wp);
+          if (typeof rw.id === 'string' && rw.id !== '') {
+            if (seen.has(rw.id)) err(`${wp}.id`, `duplicate id '${rw.id}'`);
+            seen.add(rw.id);
+          }
+          const win: WallWindow = {
+            id,
+            t: num(rw, 't', wp),
+            width: num(rw, 'width', wp, { positive: true }),
+            sill: num(rw, 'sill', wp, { min: 0 }),
+            height: num(rw, 'height', wp, { positive: true }),
+          };
+          if (rw.glass === true) win.glass = true;
+          else if (rw.glass !== undefined) err(`${wp}.glass`, 'must be true when present');
+          return win;
+        });
+        if (list.length) w.windows = list; // an empty list is dropped: a wall without windows has no `windows`
+      }
+    }
     if (isObj(raw.a) && isObj(raw.b) && isNum(raw.a.x) && isNum(raw.a.y) && isNum(raw.b.x) && isNum(raw.b.y) && w.a.x === w.b.x && w.a.y === w.b.y)
       err(p, 'zero-length wall (a and b are identical)');
     return w;

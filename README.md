@@ -116,6 +116,15 @@ on purpose: if it is taken, the server stops instead of quietly picking another 
   1.2 m), click to cut it. The wall is split in two (finish kept); a leftover piece under 15 cm is
   removed. **Paintings in the doorway are taken down** (the editor says how many); use Undo if that was a
   mistake. Zones and areas are not changed.
+- **Window tool** (`O`): hover a wall and click to cut a window through it, through back-to-back walls of
+  neighbouring rooms too. Set its width (0.3 to 6 m), sill (height of its bottom edge) and height in the
+  tool's panel, and choose an open hole or a faint glass pane. The cut is clean (no frame): the wall's
+  finish wraps into the opening. A window is selected by clicking inside its opening, dragged along its
+  wall, and edited or deleted in the inspector. It cannot cover a painting (on either face of that wall) or
+  another window, and a painting cannot be hung, moved or resized over one; **Check** reports any overlap
+  that still exists in an older file. Windows are for looking through: visitors still cannot walk through
+  them, and they let in no light. A doorway cut through a wall takes the windows on either side along and
+  removes any in the gap.
 - **From here ↗** (top right, next to Preview) opens the viewer where you are working instead of at the
   start point: in front of the selected painting (facing it), in the middle of the selected audio zone or
   area, or, with nothing selected, in the middle of the blueprint view facing up. Changes that are not saved
@@ -127,7 +136,8 @@ on purpose: if it is taken, the server stops instead of quietly picking another 
 - **Check** (top bar) lists what would go wrong for visitors, worst first: rooms and audio zones nobody can
   walk to, doorways too narrow to walk through (a gap needs to be wider than the wall thickness plus
   0.5 m, so 0.7 m by default), labels that stick out past their wall or run into another one, paintings
-  and labels that overlap, and paintings without an artist. Click an item to see it on the blueprint.
+  and labels that overlap, windows that overlap paintings, labels or each other, windows that open onto the back
+  of a wall, and paintings without an artist. Click an item to see it on the blueprint.
   The check assumes walking from the start point (on desktop, and with smooth walking in VR; teleporting
   can get through a gap that is too narrow to walk), and it only reports: nothing is changed. It runs
   when you click it, says when the museum has changed since, and is not part of `npm run seal`.

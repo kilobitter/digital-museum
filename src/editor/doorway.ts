@@ -1,5 +1,5 @@
 // Cutting a doorway into a wall. Pure; no React, no DOM.
-import type { Museum, Vec2, Wall, Work } from '../shared/museum';
+import type { Museum, Vec2, Wall, WallWindow, Work } from '../shared/museum';
 import { closestPointOnSegment, wallDirection, wallLength } from '../shared/geometry';
 import { newId, round4, snapValue } from './model';
 
@@ -33,14 +33,15 @@ export function doorwayGap(len: number, centreT: number, width: number): GapResu
 }
 
 export type DoorwayResult =
-  | { ok: true; museum: Museum; removedWorks: Work[]; /** ids of the wall pieces that now exist (first piece first) */ wallIds: string[] }
+  | { ok: true; museum: Museum; removedWorks: Work[]; /** windows that touched the gap and were removed */ removedWindows: WallWindow[]; /** ids of the wall pieces that now exist (first piece first) */ wallIds: string[] }
   | { ok: false; reason: string };
 
 /**
  * Split a wall into two, leaving a gap of `width` centred at `centreT` (metres from `a`). The first piece keeps the
  * wall's id (when only one piece remains, that piece keeps it); the second gets a new id; both keep the finish.
  * Works fully on one side stay on that piece (the second piece's `t` is re-based to its own `a`); works touching the
- * gap are removed and returned. Zones and areas are untouched.
+ * gap are removed and returned. Windows follow the same rule (wholly on one side: that piece, `t` re-based; touching the gap:
+ * removed and returned). Zones and areas are untouched.
  */
 export function cutDoorway(m: Museum, wallId: string, centreT: number, width: number): DoorwayResult {
   const wall = m.walls.find((w) => w.id === wallId);
@@ -51,7 +52,8 @@ export function cutDoorway(m: Museum, wallId: string, centreT: number, width: nu
   const d = wallDirection(wall);
   const at = (t: number): Vec2 => ({ x: round4(wall.a.x + d.x * t), y: round4(wall.a.y + d.y * t) });
 
-  const copy = (): Wall => ({ ...wall, ...(wall.finish ? { finish: { ...wall.finish } } : {}) });
+  const { windows: _windows, ...bare } = wall;
+  const copy = (): Wall => ({ ...bare, ...(wall.finish ? { finish: { ...wall.finish } } : {}) });
   const secondId = gap.hasFirst && gap.hasSecond ? newId('wall', m.walls.map((w) => w.id)) : wall.id;
   const pieces: Wall[] = [];
   if (gap.hasFirst) pieces.push({ ...copy(), b: at(gap.from) });
@@ -70,12 +72,26 @@ export function cutDoorway(m: Museum, wallId: string, centreT: number, width: nu
     else removedWorks.push(k);
   }
 
+  const removedWindows: WallWindow[] = [];
+  if (wall.windows?.length) {
+    const first: WallWindow[] = [], second: WallWindow[] = [];
+    for (const k of wall.windows) {
+      const lo = k.t - k.width / 2, hi = k.t + k.width / 2;
+      if (hi <= gap.from + T_EPS) first.push({ ...k });
+      else if (lo >= gap.to - T_EPS) second.push({ ...k, t: round4(k.t - gap.to) });
+      else removedWindows.push(k);
+    }
+    // the first piece exists whenever a window can sit before the gap (gap.from > 0); the second whenever one sits after it
+    if (gap.hasFirst && first.length) pieces[0].windows = first;
+    if (gap.hasSecond && second.length) pieces[pieces.length - 1].windows = second;
+  }
+
   const walls: Wall[] = [];
   for (const w of m.walls) {
     if (w.id !== wallId) walls.push(w);
     else walls.push(...pieces);
   }
-  return { ok: true, museum: { ...m, walls, works }, removedWorks, wallIds: pieces.map((p) => p.id) };
+  return { ok: true, museum: { ...m, walls, works }, removedWorks, removedWindows, wallIds: pieces.map((p) => p.id) };
 }
 
 export type DoorTarget = {
@@ -103,7 +119,7 @@ function gapLine(wall: Wall, gap: GapResult): { a: Vec2; b: Vec2 } | null {
  * Walls (other than `mainId`) running parallel through point `c`: on the same line or back to back, i.e. within one
  * wall thickness (+5 cm) of `c` across the wall, and with `c` inside their length.
  */
-function wallsThrough(m: Museum, mainId: string, dir: Vec2, c: Vec2): { wall: Wall; t: number }[] {
+export function wallsThrough(m: Museum, mainId: string, dir: Vec2, c: Vec2): { wall: Wall; t: number }[] {
   const reach = m.settings.wallThickness + 0.05;
   const out: { wall: Wall; t: number }[] = [];
   for (const w of m.walls) {
@@ -126,15 +142,17 @@ export function cutDoorTarget(m: Museum, target: DoorTarget, width: number): Doo
   if (!first.ok) return first;
   let museum = first.museum;
   const removedWorks = [...first.removedWorks];
+  const removedWindows = [...first.removedWindows];
   const wallIds = [...first.wallIds];
   for (const p of target.partners) {
     const r = cutDoorway(museum, p.wallId, p.centreT, p.width);
     if (!r.ok) continue; // e.g. a short partner wall: leave it alone
     museum = r.museum;
     removedWorks.push(...r.removedWorks);
+    removedWindows.push(...r.removedWindows);
     wallIds.push(...r.wallIds);
   }
-  return { ok: true, museum, removedWorks, wallIds };
+  return { ok: true, museum, removedWorks, removedWindows, wallIds };
 }
 
 /** The wall under the cursor and where the gap would go (centre snapped to 0.05 m, clamped as cutDoorway does). */

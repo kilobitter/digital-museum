@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { MeasureText } from '../shared/labelLayout';
-import type { AudioZone, MediaItem, Museum, Vec2, Wall, Work } from '../shared/museum';
+import type { AudioZone, MediaItem, Museum, Vec2, Wall, WallWindow, Work } from '../shared/museum';
 import { defaultMuseum, parseMuseum } from '../shared/validate';
 import { checkMuseum, type CheckItem } from './museumCheck';
 
@@ -381,5 +381,86 @@ describe('stress museum', () => {
     // 89 of the 90 closed rooms cannot be reached from the one with the spawn point
     expect(report.items.filter((i) => i.kind === 'zone-unreachable')).toHaveLength(89);
     expect(wall).toBeLessThan(2000);
+  });
+});
+
+describe('windows', () => {
+  const win = (id: string, t: number, o: Partial<WallWindow> = {}): WallWindow => ({ id, t, width: 1.2, sill: 0.9, height: 1.4, ...o });
+  const withWindows = (w: Wall, ...windows: WallWindow[]): Wall => ({ ...w, windows });
+  const room = (top: Wall) => [top, wall('east', 12, 0, 12, 6), wall('bottom', 12, 6, 0, 6), wall('west', 0, 6, 0, 0)];
+  const only = (m: Museum, kind: string) => run(m).items.filter((i) => i.kind === kind);
+
+  it('a clean museum with windows reports none of the window items', () => {
+    const img = plain('Sunset');
+    const m = museum(room(withWindows(wall('top', 0, 0, 12, 0), win('a', 3))), { media: [img], works: [hang('k', img, 'top', 8)] });
+    expect(run(m).items.filter((i) => i.kind.startsWith('window'))).toEqual([]);
+  });
+  it('problem: a window over a painting, on either face, naming both', () => {
+    const img = plain('Sunset');
+    for (const side of [1, -1] as const) {
+      const m = museum(room(withWindows(wall('top', 0, 0, 12, 0), win('a', 3))), { media: [img], works: [hang('k', img, 'top', 3, { side })] });
+      const items = only(m, 'window-painting');
+      expect(items).toHaveLength(1);
+      expect(items[0].severity).toBe('problem');
+      expect(items[0].message).toContain('Sunset');
+      expect(items[0].message).toContain('3.00 m');
+      expect(items[0].target).toEqual({ type: 'window', wallId: 'top', id: 'a' });
+      expect(items[0].at).toEqual({ x: 3, y: 0 });
+    }
+  });
+  it('a painting touching the opening is not a conflict; the frame margin counts', () => {
+    const img = plain('Sunset');
+    // window 2.4..3.6; painting 1 m wide centred 4.12 has its frame from 3.6
+    const touch = museum(room(withWindows(wall('top', 0, 0, 12, 0), win('a', 3))), { media: [img], works: [hang('k', img, 'top', 4.12)] });
+    expect(only(touch, 'window-painting')).toHaveLength(0);
+    const over = museum(room(withWindows(wall('top', 0, 0, 12, 0), win('a', 3))), { media: [img], works: [hang('k', img, 'top', 4.11)] });
+    expect(only(over, 'window-painting')).toHaveLength(1);
+  });
+  it('problem: two windows on one wall overlap (once per pair)', () => {
+    const m = museum(room(withWindows(wall('top', 0, 0, 12, 0), win('a', 3), win('b', 3.8), win('c', 8))));
+    const items = only(m, 'window-overlap');
+    expect(items).toHaveLength(1);
+    expect(items[0].severity).toBe('problem');
+    expect(items[0].target).toEqual({ type: 'window', wallId: 'top', id: 'a' });
+  });
+  it('warning: a label plaque that runs into a window', () => {
+    const img = image({ title: 'A fairly long title', artist: 'Someone' });
+    // painting 1 m at 5: frame 4.48..5.52; the plaque is to its right (side 1 on a wall running +x faces +y: plaque towards +x or -x)
+    const sides = [3.9, 6.2].map((t) => museum(room(withWindows(wall('top', 0, 0, 12, 0), win('a', t, { width: 1 }))), { media: [img], works: [hang('k', img, 'top', 5)] }));
+    const counts = sides.map((m) => only(m, 'window-label').length);
+    expect(counts.reduce((a, b) => a + b, 0)).toBe(1); // exactly one side has the plaque
+    const hit = sides[counts.indexOf(1)];
+    expect(only(hit, 'window-label')[0].severity).toBe('warning');
+    expect(only(hit, 'window-label')[0].message).toContain('A fairly long title');
+    expect(only(hit, 'window-painting')).toHaveLength(0); // the painting itself is clear of the window
+  });
+  it('a label is fine when it clears the window above it', () => {
+    const img = image({ title: 'A fairly long title', artist: 'Someone' });
+    const m = museum(room(withWindows(wall('top', 0, 0, 12, 0), win('a', 5.9, { width: 1, sill: 2.2, height: 0.6 }))), { media: [img], works: [hang('k', img, 'top', 5)] });
+    expect(only(m, 'window-label')).toHaveLength(0);
+  });
+  it('warning: a window onto the back of a wall that has no window there; none when the back wall has one', () => {
+    const lone = museum([withWindows(wall('a', 0, 0, 6, 0), win('x', 3)), wall('b', 0, 0.2, 6, 0.2)]);
+    const items = only(lone, 'window-blocked-behind');
+    expect(items).toHaveLength(1);
+    expect(items[0].severity).toBe('warning');
+    expect(items[0].message).toContain('wall b');
+    expect(items[0].target).toEqual({ type: 'window', wallId: 'a', id: 'x' });
+    const pair = museum([withWindows(wall('a', 0, 0, 6, 0), win('x', 3)), withWindows(wall('b', 6, 0.2, 0, 0.2), win('y', 3))]); // opposite direction, same stretch
+    expect(only(pair, 'window-blocked-behind')).toHaveLength(0);
+    const offset = museum([withWindows(wall('a', 0, 0, 6, 0), win('x', 3)), withWindows(wall('b', 0, 0.2, 6, 0.2), win('y', 4.5))]);
+    expect(only(offset, 'window-blocked-behind').length).toBeGreaterThan(0); // not the same stretch
+  });
+  it('a window on a free-standing wall (nothing behind it) is not reported', () => {
+    expect(only(museum([withWindows(wall('a', 0, 0, 6, 0), win('x', 3))]), 'window-blocked-behind')).toHaveLength(0);
+  });
+  it('the editor warnings come through: past the wall end and above the top, targeting the window', () => {
+    const m = museum(room(withWindows(wall('top', 0, 0, 12, 0), win('a', 11.8), win('b', 3, { sill: 2.5, height: 1 }))));
+    const items = run(m).items.filter((i) => i.kind === 'window-past-wall-end' || i.kind === 'window-above-wall');
+    expect(items.map((i) => i.kind).sort()).toEqual(['window-above-wall', 'window-past-wall-end']);
+    expect(items.every((i) => i.severity === 'warning' && i.target?.type === 'window' && i.at !== undefined)).toBe(true);
+  });
+  it('a museum without windows has none of these', () => {
+    expect(run(museum(twoRooms(1.2))).items.filter((i) => i.kind.startsWith('window'))).toEqual([]);
   });
 });

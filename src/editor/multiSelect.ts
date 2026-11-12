@@ -1,21 +1,29 @@
 // Pure multi-selection model and group operations. No React, no DOM.
 import type { Area, AudioZone, Museum, Vec2, Wall, WallFinish, Work, ZoneShape } from '../shared/museum';
 import { wallDirection, wallLength, workPlacement } from '../shared/geometry';
-import { newId, round4, snapValue } from './model';
+import { newId, round4, snapValue, windowHitBy } from './model';
+import { withWindows } from './windowModel';
 import type { Layer, Selection } from './types';
 
-/** A set of references. Ids are in no particular order. */
+/** A window is named by its wall and its id (ids are unique per wall only). */
+export interface WindowRef { wallId: string; id: string }
+
+/**
+ * A set of references. Ids are in no particular order. `windows` only ever holds what was clicked: box selection and
+ * group moves leave windows to their walls.
+ */
 export interface MultiSel {
   walls: string[];
   works: string[];
   zones: string[];
   areas: string[];
+  windows: WindowRef[];
   spawn: boolean;
 }
 
-export const EMPTY_SEL: MultiSel = { walls: [], works: [], zones: [], areas: [], spawn: false };
+export const EMPTY_SEL: MultiSel = { walls: [], works: [], zones: [], areas: [], windows: [], spawn: false };
 
-export const selCount = (s: MultiSel): number => s.walls.length + s.works.length + s.zones.length + s.areas.length + (s.spawn ? 1 : 0);
+export const selCount = (s: MultiSel): number => s.walls.length + s.works.length + s.zones.length + s.areas.length + s.windows.length + (s.spawn ? 1 : 0);
 export const isEmptySel = (s: MultiSel): boolean => selCount(s) === 0;
 
 export function fromSelection(s: Selection): MultiSel {
@@ -24,6 +32,7 @@ export function fromSelection(s: Selection): MultiSel {
   if (s.type === 'wall') return { ...EMPTY_SEL, walls: [s.id] };
   if (s.type === 'work') return { ...EMPTY_SEL, works: [s.id] };
   if (s.type === 'zone') return { ...EMPTY_SEL, zones: [s.id] };
+  if (s.type === 'window') return { ...EMPTY_SEL, windows: [{ wallId: s.wallId, id: s.id }] };
   return { ...EMPTY_SEL, areas: [s.id] };
 }
 
@@ -36,28 +45,35 @@ export function singleOf(s: MultiSel, layer: Layer): Selection {
   if (s.walls.length) return { type: 'wall', id: s.walls[0] };
   if (s.works.length) return { type: 'work', id: s.works[0] };
   if (s.zones.length) return { type: 'zone', id: s.zones[0] };
+  if (s.windows.length) return { type: 'window', wallId: s.windows[0].wallId, id: s.windows[0].id };
   if (s.spawn) return { type: 'spawn' };
   return layer === 'areas' ? { type: 'area', id: s.areas[0] } : null;
 }
 
-export type ItemRef = { kind: 'wall' | 'work' | 'zone' | 'area'; id: string } | { kind: 'spawn' };
+export type ItemRef = { kind: 'wall' | 'work' | 'zone' | 'area'; id: string } | { kind: 'window'; wallId: string; id: string } | { kind: 'spawn' };
 
 const listKey = { wall: 'walls', work: 'works', zone: 'zones', area: 'areas' } as const;
+const sameWindow = (a: WindowRef, b: WindowRef) => a.wallId === b.wallId && a.id === b.id;
 
 export function hasItem(s: MultiSel, r: ItemRef): boolean {
+  if (r.kind === 'window') return s.windows.some((x) => sameWindow(x, r));
   return r.kind === 'spawn' ? s.spawn : s[listKey[r.kind]].includes(r.id);
 }
 
 /** Shift+click: add the item, or remove it when it is already selected. */
 export function toggleItem(s: MultiSel, r: ItemRef): MultiSel {
   if (r.kind === 'spawn') return { ...s, spawn: !s.spawn };
+  if (r.kind === 'window') return { ...s, windows: hasItem(s, r) ? s.windows.filter((x) => !sameWindow(x, r)) : [...s.windows, { wallId: r.wallId, id: r.id }] };
   const k = listKey[r.kind];
   return { ...s, [k]: s[k].includes(r.id) ? s[k].filter((x) => x !== r.id) : [...s[k], r.id] };
 }
 
 const uniq = (a: string[], b: string[]) => [...new Set([...a, ...b])];
 export function unionSel(a: MultiSel, b: MultiSel): MultiSel {
-  return { walls: uniq(a.walls, b.walls), works: uniq(a.works, b.works), zones: uniq(a.zones, b.zones), areas: uniq(a.areas, b.areas), spawn: a.spawn || b.spawn };
+  return {
+    walls: uniq(a.walls, b.walls), works: uniq(a.works, b.works), zones: uniq(a.zones, b.zones), areas: uniq(a.areas, b.areas),
+    windows: [...a.windows, ...b.windows.filter((x) => !a.windows.some((y) => sameWindow(x, y)))], spawn: a.spawn || b.spawn,
+  };
 }
 
 /** Drops ids that no longer exist and, on the Areas layer, everything but areas. Returns `s` itself when nothing changed. */
@@ -75,9 +91,10 @@ export function cleanSelection(m: Museum, s: MultiSel, layer: Layer): MultiSel {
     works: areasOnly ? [] : keep(s.works, m.works),
     zones: areasOnly ? [] : keep(s.zones, m.zones),
     areas: keep(s.areas, m.areas),
+    windows: areasOnly ? [] : s.windows.every((r) => m.walls.some((w) => w.id === r.wallId && w.windows?.some((x) => x.id === r.id))) ? s.windows : s.windows.filter((r) => m.walls.some((w) => w.id === r.wallId && w.windows?.some((x) => x.id === r.id))),
     spawn: areasOnly ? false : s.spawn,
   };
-  const same = next.walls === s.walls && next.works === s.works && next.zones === s.zones && next.areas === s.areas && next.spawn === s.spawn;
+  const same = next.walls === s.walls && next.works === s.works && next.zones === s.zones && next.areas === s.areas && next.windows === s.windows && next.spawn === s.spawn;
   return same ? s : next;
 }
 
@@ -89,6 +106,7 @@ export function describeSel(s: MultiSel): string {
   if (s.works.length) parts.push(plural(s.works.length, 'painting', 'paintings'));
   if (s.zones.length) parts.push(plural(s.zones.length, 'zone', 'zones'));
   if (s.areas.length) parts.push(plural(s.areas.length, 'area', 'areas'));
+  if (s.windows.length) parts.push(plural(s.windows.length, 'window', 'windows'));
   if (s.spawn) parts.push('spawn point');
   return parts.join(', ');
 }
@@ -110,7 +128,7 @@ export function itemsInRect(m: Museum, rect: Rect, opts: KindOpts = {}): MultiSe
   const x0 = rect.x - IN_EPS, y0 = rect.y - IN_EPS, x1 = rect.x + rect.w + IN_EPS, y1 = rect.y + rect.h + IN_EPS;
   const pin = (p: Vec2) => p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1;
   const boxIn = (ax: number, ay: number, bx: number, by: number) => ax >= x0 && bx <= x1 && ay >= y0 && by <= y1;
-  const out: MultiSel = { walls: [], works: [], zones: [], areas: [], spawn: false };
+  const out: MultiSel = { walls: [], works: [], zones: [], areas: [], windows: [], spawn: false };
   if (opts.walls !== false) for (const w of m.walls) if (pin(w.a) && pin(w.b)) out.walls.push(w.id);
   if (opts.works !== false && m.works.length) {
     const walls = new Map(m.walls.map((w) => [w.id, w]));
@@ -148,6 +166,7 @@ export function allItems(m: Museum, opts: KindOpts = {}): MultiSel {
     works: opts.works !== false ? m.works.map((w) => w.id) : [],
     zones: opts.zones !== false ? m.zones.map((z) => z.id) : [],
     areas: opts.areas !== false ? m.areas.map((a) => a.id) : [],
+    windows: [],
     spawn: opts.spawn !== false,
   };
 }
@@ -254,7 +273,7 @@ export const DUPLICATE_OFFSET_M = 1;
  */
 export function duplicateSelection(m: Museum, sel: MultiSel, offset: Vec2): { museum: Museum; selection: MultiSel } {
   const sh = (p: Vec2): Vec2 => ({ x: round4(p.x + offset.x), y: round4(p.y + offset.y) });
-  const out: MultiSel = { walls: [], works: [], zones: [], areas: [], spawn: false };
+  const out: MultiSel = { walls: [], works: [], zones: [], areas: [], windows: [], spawn: false };
 
   const wallIds = new Set(sel.walls);
   const takenWalls = new Set(m.walls.map((w) => w.id));
@@ -265,7 +284,7 @@ export function duplicateSelection(m: Museum, sel: MultiSel, offset: Vec2): { mu
     const id = newId('wall', takenWalls);
     takenWalls.add(id);
     idMap.set(w.id, id);
-    newWalls.push({ ...w, id, a: sh(w.a), b: sh(w.b), ...(w.finish ? { finish: { ...w.finish } } : {}) });
+    newWalls.push({ ...w, id, a: sh(w.a), b: sh(w.b), ...(w.finish ? { finish: { ...w.finish } } : {}), ...(w.windows ? { windows: w.windows.map((x) => ({ ...x })) } : {}) });
     out.walls.push(id);
   }
 
@@ -283,7 +302,7 @@ export function duplicateSelection(m: Museum, sel: MultiSel, offset: Vec2): { mu
         const d = wallDirection(wall);
         const shift = offset.x * d.x + offset.y * d.y;
         const t = round4(k.t + shift);
-        if (Math.abs(shift) > 1e-6 && t - k.width / 2 >= -1e-6 && t + k.width / 2 <= wallLength(wall) + 1e-6) copy = { ...k, t };
+        if (Math.abs(shift) > 1e-6 && t - k.width / 2 >= -1e-6 && t + k.width / 2 <= wallLength(wall) + 1e-6 && !windowHitBy(m, { ...k, t })) copy = { ...k, t };
       }
     }
     if (!copy) continue;
@@ -332,7 +351,9 @@ export function deleteSelection(m: Museum, sel: MultiSel): Museum {
   const walls = new Set(sel.walls), works = new Set(sel.works), zones = new Set(sel.zones), areas = new Set(sel.areas);
   return {
     ...m,
-    walls: m.walls.filter((w) => !walls.has(w.id)),
+    walls: m.walls
+      .filter((w) => !walls.has(w.id))
+      .map((w) => (sel.windows.some((r) => r.wallId === w.id) ? withWindows(w, (w.windows ?? []).filter((x) => !sel.windows.some((r) => r.wallId === w.id && r.id === x.id))) : w)),
     works: m.works.filter((w) => !works.has(w.id) && !walls.has(w.wallId)),
     zones: m.zones.filter((z) => !zones.has(z.id)),
     areas: m.areas.filter((a) => !areas.has(a.id)),
