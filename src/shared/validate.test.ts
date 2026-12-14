@@ -474,3 +474,66 @@ describe('wall gradient (colorTop)', () => {
     expectError(m, 'areas[0].ceiling.colorTop');
   });
 });
+
+describe('wall.windows', () => {
+  const win = (o: Any = {}): Any => ({ id: 'a', t: 2, width: 1.2, sill: 0.9, height: 1.4, ...o });
+  const withWindows = (list: unknown): Any => {
+    const m = base();
+    m.walls[0].windows = list;
+    return m;
+  };
+  const parsed = (m: Any) => {
+    const r = parseMuseum(m);
+    if (!r.ok) throw new Error(r.errors.join());
+    return r.museum;
+  };
+  it('accepts a wall without windows and leaves the field out', () => {
+    expect('windows' in parsed(base()).walls[0]).toBe(false);
+  });
+  it('accepts valid windows, glass included, and keeps them', () => {
+    const m = parsed(withWindows([win(), win({ id: 'b', t: 3.5, sill: 0, glass: true })]));
+    expect(m.walls[0].windows).toEqual([win(), win({ id: 'b', t: 3.5, sill: 0, glass: true })]);
+  });
+  it('accepts overlapping, past-the-end and above-the-top windows: the check reports them', () => {
+    const m = parsed(withWindows([win({ t: 2 }), win({ id: 'b', t: 2.5 }), win({ id: 'c', t: 3.9, width: 3 }), win({ id: 'd', t: 1, sill: 2.5, height: 4 })]));
+    expect(m.walls[0].windows).toHaveLength(4);
+  });
+  it('drops an empty windows list', () => {
+    expect('windows' in parsed(withWindows([])).walls[0]).toBe(false);
+  });
+  it('a museum without windows round-trips with no windows key', () => {
+    const m = parsed(JSON.parse(JSON.stringify(sample)));
+    const text = JSON.stringify(m);
+    expect(text.includes('windows')).toBe(false);
+    expect(JSON.stringify(parsed(JSON.parse(text)))).toBe(text);
+  });
+  it('rejects a windows field that is not an array', () => {
+    expectError(withWindows({}), 'walls[0].windows: expected an array');
+    expectError(withWindows('x'), 'walls[0].windows: expected an array');
+  });
+  it('rejects a bad id, a duplicate id and a non-object entry', () => {
+    expectError(withWindows([win({ id: '' })]), 'windows[0].id: must not be empty');
+    expectError(withWindows([win({ id: 5 })]), 'windows[0].id: expected a string');
+    expectError(withWindows([win(), win({ t: 3 })]), "windows[1].id: duplicate id 'a'");
+    expectError(withWindows([7]), 'windows[0]: expected an object');
+  });
+  it('rejects non-finite numbers', () => {
+    for (const k of ['t', 'width', 'sill', 'height']) {
+      expectError(withWindows([win({ [k]: 'x' })]), `windows[0].${k}: expected a finite number`);
+      expectError(withWindows([win({ [k]: null })]), `windows[0].${k}`);
+    }
+    const nan = withWindows([win()]);
+    nan.walls[0].windows[0].t = Number.POSITIVE_INFINITY;
+    expect(errorsOf(JSON.parse(JSON.stringify(nan))).length).toBeGreaterThan(0); // JSON turns Infinity into null
+  });
+  it('rejects width <= 0, height <= 0 and sill < 0 (sill 0 is fine)', () => {
+    expectError(withWindows([win({ width: 0 })]), 'windows[0].width: must be > 0');
+    expectError(withWindows([win({ height: -1 })]), 'windows[0].height: must be > 0');
+    expectError(withWindows([win({ sill: -0.1 })]), 'windows[0].sill: must be >= 0');
+    expect(errorsOf(withWindows([win({ sill: 0 })]))).toEqual([]);
+  });
+  it('rejects glass that is not true', () => {
+    expectError(withWindows([win({ glass: false })]), 'windows[0].glass: must be true when present');
+    expectError(withWindows([win({ glass: 'yes' })]), 'windows[0].glass');
+  });
+});

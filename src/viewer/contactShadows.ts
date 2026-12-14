@@ -6,6 +6,7 @@ import type { Museum, Vec2, Wall } from '../shared/museum';
 import type { PaintingSlot } from './scene';
 import { areaQuads, type CeilingGroup, type CeilingStep } from './surfaces';
 import type { WallEnd, WallPiece } from './wallJoints';
+import { pieceCuts, type WindowCut } from './windowGeometry';
 
 // Tuning (metres / alpha).
 export const FOOT_WIDTH = 0.35; // wall foot, and the floor beside it
@@ -38,6 +39,8 @@ export interface ContactShadowInput {
   slots: readonly PaintingSlot[];
   /** The door headers scene.ts builds (T15): a wall face that continues above a doorway between rooms of different height. */
   headers?: readonly { step: CeilingStep; wall: Wall }[];
+  /** The windows scene.ts draws, per wall id (T19): no wall foot or ceiling joint where a window reaches the floor or the top. */
+  windows?: ReadonlyMap<string, readonly WindowCut[]>;
 }
 
 type V3 = [number, number, number];
@@ -148,8 +151,27 @@ function subtract(s0: number, s1: number, blocks: [number, number][]): [number, 
   return out;
 }
 
+/**
+ * [lo, hi] pieces of s0..s1 with a strength limit each: `base`, or less where a limit interval says so (a strip that would
+ * hang over a window opening is cut down to the wall that is left). No limits: the whole range with `base`.
+ */
+function limitSpans(s0: number, s1: number, limits: { a: number; b: number; limit: number }[], base: number): [number, number, number][] {
+  const edges = [s0, s1];
+  for (const l of limits) for (const e of [l.a, l.b]) if (e > s0 + 1e-9 && e < s1 - 1e-9) edges.push(e);
+  edges.sort((p, q) => p - q);
+  const out: [number, number, number][] = [];
+  for (let i = 0; i + 1 < edges.length; i++) {
+    if (edges[i + 1] - edges[i] < 1e-9) continue;
+    const mid = (edges[i] + edges[i + 1]) / 2;
+    let h = base;
+    for (const l of limits) if (mid > l.a && mid < l.b) h = Math.min(h, l.limit);
+    out.push([edges[i], edges[i + 1], h]);
+  }
+  return out;
+}
+
 export function contactShadowGeometry(input: ContactShadowInput): THREE.BufferGeometry | null {
-  const { museum, pieces, ends, ceilings, slots, headers = [] } = input;
+  const { museum, pieces, ends, ceilings, slots, headers = [], windows } = input;
   const T = museum.settings.wallThickness;
   const face = T / 2;
   const off = T / 2 + GAP;
@@ -203,10 +225,15 @@ export function contactShadowGeometry(input: ContactShadowInput): THREE.BufferGe
         const lo = Math.max(ia[0], ic[0]), hi = Math.min(ia[1], ic[1]);
         if (hi - lo > 1e-6) blocks.push([lo, hi]);
       }
+      const wcuts = windows?.get(w.id);
       for (const p of list) {
+        const pc = wcuts ? pieceCuts(wcuts, p.from, p.to, p.top) : [];
+        // Windows that reach the floor leave no wall foot; windows with a low sill cut the wall strip down to the sill.
+        const floorBlocks = pc.filter((c) => c.y0 <= 0).map((c): [number, number] => [c.a, c.b]);
+        const sillLimits = pc.filter((c) => c.y0 > 0).map((c) => ({ a: c.a, b: c.b, limit: c.y0 }));
         // A free end is closed by its cap face (and fans), so the strips reach that face's plane, leaving no hairline gap to the fans.
         const s0 = p.from - (p.capFrom ? GAP : 0), s1 = p.to + (p.capTo ? GAP : 0);
-        for (const [t0, t1] of subtract(s0, s1, blocks)) {
+        for (const [t0, t1] of subtract(s0, s1, floorBlocks.length ? [...blocks, ...floorBlocks] : blocks)) {
           // The floor strip starts at the wall face itself and the wall strip at y = 0, so no unshaded sliver is left
           // at the joint (a raised floor area hides whatever lies below it).
           const fw = Math.min(FOOT_WIDTH, p.top);
@@ -214,7 +241,7 @@ export function contactShadowGeometry(input: ContactShadowInput): THREE.BufferGe
           // runs FLOOR_UNDER under the wall, at full strength.
           acc.band(at(t0, n, face - FLOOR_UNDER, fy), at(t1, n, face - FLOOR_UNDER, fy), [n.x * FLOOR_UNDER, 0, n.y * FLOOR_UNDER], FOOT_PEAK, [0, 1, 0]);
           acc.strip(at(t0, n, face, fy), at(t1, n, face, fy), [n.x * (FOOT_WIDTH + GAP), 0, n.y * (FOOT_WIDTH + GAP)], FOOT_PEAK, [0, 1, 0]);
-          if (fw > 0.01) acc.strip(at(t0, n, off, 0), at(t1, n, off, 0), [0, fw, 0], FOOT_PEAK, n3);
+          for (const [u0, u1, h] of limitSpans(t0, t1, sillLimits, fw)) if (h > 0.01) acc.strip(at(u0, n, off, 0), at(u1, n, off, 0), [0, h, 0], FOOT_PEAK, n3);
         }
         // Under the ceiling of the room on this side.
         const probe = { x: w.a.x + n.x * (T / 2 + JOIN_EPS), y: w.a.y + n.y * (T / 2 + JOIN_EPS) };
@@ -223,8 +250,11 @@ export function contactShadowGeometry(input: ContactShadowInput): THREE.BufferGe
           for (const r of g.rects) {
             const iv = clipToRect(probe, d, r);
             if (!iv) continue;
-            for (const [lo, hi] of subtract(Math.max(iv[0], s0), Math.min(iv[1], s1), blocks)) {
-              acc.strip(at(lo, n, off, g.height), at(hi, n, off, g.height), [0, -CEILING_WIDTH, 0], CEILING_PEAK, n3);
+            // windows that reach this ceiling leave no joint; a lintel thinner than the strip cuts it down to the lintel
+            const reach = pc.filter((c) => c.y1 >= g.height - 1e-4).map((c): [number, number] => [c.a, c.b]);
+            const lintels = pc.filter((c) => c.y1 < g.height - 1e-4).map((c) => ({ a: c.a, b: c.b, limit: g.height - c.y1 }));
+            for (const [lo, hi] of subtract(Math.max(iv[0], s0), Math.min(iv[1], s1), reach.length ? [...blocks, ...reach] : blocks)) {
+              for (const [u0, u1, h] of limitSpans(lo, hi, lintels, CEILING_WIDTH)) acc.strip(at(u0, n, off, g.height), at(u1, n, off, g.height), [0, -h, 0], CEILING_PEAK, n3);
               // the ceiling strip must not leave the rect (a low ceiling's edge, open sky)
               const q = (s: number) => { const v = at(s, n, face, 0); return { x: v[0], y: v[2] }; };
               const cw = Math.min(ceilingExtent(ceilings, q(lo), n, g.height, CEILING_WIDTH), ceilingExtent(ceilings, q(hi), n, g.height, CEILING_WIDTH));

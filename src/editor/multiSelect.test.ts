@@ -47,7 +47,7 @@ describe('selection helpers', () => {
     expect(singleOf(fromSelection({ type: 'area', id: 'a' }), 'areas')).toEqual({ type: 'area', id: 'a' });
   });
   it('describes counts', () => {
-    expect(describeSel({ walls: ['a', 'b'], works: ['c'], zones: [], areas: ['d', 'e', 'f'], spawn: true })).toBe('2 walls, 1 painting, 3 areas, spawn point');
+    expect(describeSel({ walls: ['a', 'b'], works: ['c'], zones: [], areas: ['d', 'e', 'f'], windows: [], spawn: true })).toBe('2 walls, 1 painting, 3 areas, spawn point');
   });
   it('cleanSelection drops stale ids and non-areas on the Areas layer, keeping identity when unchanged', () => {
     const { m, wallIds } = scene();

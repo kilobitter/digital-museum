@@ -27,6 +27,7 @@ import type { ImportSource } from './importSource';
 import { exportMuseumZip } from './exportZip';
 import { Field, NumField } from './fields';
 import { DOOR_DEFAULT_M, clampDoorWidth } from './doorway';
+import { WINDOW_DEFAULTS, WINDOW_MAX_W, WINDOW_MIN_H, WINDOW_MIN_W, sanitizeWindowOptions, type WindowOptions } from './windowModel';
 import {
   EMPTY_SEL, allItems, cleanSelection, deleteSelection as deleteItems, duplicateOffset, duplicateSelection, fromSelection, isEmptySel, moveSelection,
   rotateSelection, selCount, singleOf, type MultiSel,
@@ -76,6 +77,7 @@ function saveSizes(sizes: Record<string, number>): void {
 
 const INCLUDE_AREAS_KEY = 'museum-editor.includeAreas';
 const DOOR_WIDTH_KEY = 'museum-editor.doorWidth';
+const WINDOW_OPTIONS_KEY = 'museum-editor.windowOptions';
 const ONLY_USED_KEY = 'museum-editor.importOnlyUsed';
 function loadOnlyUsed(): boolean {
   try {
@@ -97,6 +99,14 @@ function loadDoorWidth(): number {
     return raw === null ? DOOR_DEFAULT_M : clampDoorWidth(Number(raw));
   } catch {
     return DOOR_DEFAULT_M;
+  }
+}
+function loadWindowOptions(): WindowOptions {
+  try {
+    const raw = localStorage.getItem(WINDOW_OPTIONS_KEY);
+    return sanitizeWindowOptions(raw === null ? {} : (JSON.parse(raw) as Partial<WindowOptions>));
+  } catch {
+    return WINDOW_DEFAULTS;
   }
 }
 function savePref(key: string, value: string): void {
@@ -137,6 +147,7 @@ export function App({ store, onSwitchFolder }: EditorProps) {
   const [rawMulti, setRawMulti] = useState<MultiSel>(EMPTY_SEL);
   const [includeAreas, setIncludeAreasState] = useState(loadIncludeAreas);
   const [doorWidth, setDoorWidthState] = useState(loadDoorWidth);
+  const [windowOptions, setWindowOptionsState] = useState(loadWindowOptions);
   const [onlyUsed, setOnlyUsedState] = useState(loadOnlyUsed);
   const [importPanel, setImportPanel] = useState<{ title: string; items: string[] } | null>(null);
   const [fitNonce, setFitNonce] = useState(0);
@@ -260,6 +271,12 @@ export function App({ store, onSwitchFolder }: EditorProps) {
     savePref(DOOR_WIDTH_KEY, String(w));
   };
 
+  const setWindowOptions = (patch: Partial<WindowOptions>) => {
+    const next = sanitizeWindowOptions({ ...windowOptions, ...patch });
+    setWindowOptionsState(next);
+    savePref(WINDOW_OPTIONS_KEY, JSON.stringify(next));
+  };
+
   const setLayer = useCallback((next: Layer) => {
     setLayerState(next);
     setMultiSel(EMPTY_SEL);
@@ -271,7 +288,7 @@ export function App({ store, onSwitchFolder }: EditorProps) {
 
   const deleteSelection = useCallback(() => {
     const ms = multiRef.current;
-    if (ms.walls.length + ms.works.length + ms.zones.length + ms.areas.length === 0) return;
+    if (ms.walls.length + ms.works.length + ms.zones.length + ms.areas.length + ms.windows.length === 0) return;
     dispatch({ type: 'edit', fn: (m) => deleteItems(m, ms) });
     setMultiSel(EMPTY_SEL);
   }, [setMultiSel]);
@@ -346,7 +363,7 @@ export function App({ store, onSwitchFolder }: EditorProps) {
       if (mod || e.altKey) return;
       if (e.key === 'Escape') {
         if (canvas.current?.cancelDraft()) return;
-        if (toolRef.current === 'door') setTool('select');
+        if (toolRef.current === 'door' || toolRef.current === 'window') setTool('select');
         else setMultiSel(EMPTY_SEL);
         return;
       }
@@ -596,13 +613,13 @@ export function App({ store, onSwitchFolder }: EditorProps) {
   };
 
   // ----- selecting what a warning or a check item points at -----
-  const showTarget = (t: { type: 'work' | 'wall' | 'zone' | 'area' | 'spawn'; id?: string }) => {
+  const showTarget = (t: { type: 'work' | 'wall' | 'zone' | 'area' | 'spawn'; id?: string } | { type: 'window'; wallId: string; id: string }) => {
     const want: Layer = t.type === 'area' ? 'areas' : 'build';
     if (want !== layer) {
       setLayerState(want);
       setTool('select');
     }
-    setSelection(t.type === 'spawn' ? { type: 'spawn' } : { type: t.type, id: t.id ?? '' });
+    setSelection(t.type === 'spawn' ? { type: 'spawn' } : t.type === 'window' ? t : { type: t.type, id: t.id ?? '' });
   };
 
   const runCheck = () => {
@@ -764,6 +781,7 @@ export function App({ store, onSwitchFolder }: EditorProps) {
           multi={multi}
           includeAreas={includeAreas}
           doorWidth={doorWidth}
+          windowOptions={windowOptions}
           selectedMediaId={selectedMediaId && museum.media.find((x) => x.id === selectedMediaId)?.kind === 'image' ? selectedMediaId : null}
           randomHang={randomHang}
           audioMediaId={audioMediaId}
@@ -779,6 +797,19 @@ export function App({ store, onSwitchFolder }: EditorProps) {
         {layer === 'build' && tool === 'door' && (
           <div className="tool-options">
             <Field label="Door width"><NumField value={doorWidth} min={0.5} max={4} step={0.1} onChange={setDoorWidth} unit="m" /></Field>
+          </div>
+        )}
+        {layer === 'build' && tool === 'window' && (
+          <div className="tool-options">
+            <Field label="Width"><NumField value={windowOptions.width} min={WINDOW_MIN_W} max={WINDOW_MAX_W} step={0.1} onChange={(v) => setWindowOptions({ width: v })} unit="m" /></Field>
+            <Field label="Sill"><NumField value={windowOptions.sill} min={0} max={Math.max(0, museum.settings.wallHeight - WINDOW_MIN_H)} step={0.1} onChange={(v) => setWindowOptions({ sill: v })} unit="m" /></Field>
+            <Field label="Height"><NumField value={windowOptions.height} min={WINDOW_MIN_H} max={museum.settings.wallHeight} step={0.1} onChange={(v) => setWindowOptions({ height: v })} unit="m" /></Field>
+            <Field label="Glass">
+              <select value={windowOptions.glass ? 'glass' : 'open'} onChange={(e) => setWindowOptions({ glass: e.target.value === 'glass' })}>
+                <option value="open">Open</option>
+                <option value="glass">Faint glass</option>
+              </select>
+            </Field>
           </div>
         )}
         {selectedWork && <WallPreview museum={museum} work={selectedWork} />}
@@ -799,7 +830,7 @@ export function App({ store, onSwitchFolder }: EditorProps) {
             onDelete={deleteSelection}
           />
         ) : (
-          <Inspector museum={museum} mediaUrl={store.mediaUrl} selection={sel} selectedMediaId={selectedMediaId} onChange={change} onDeleted={() => setSelection(null)} onDuplicate={duplicateSel} />
+          <Inspector museum={museum} mediaUrl={store.mediaUrl} selection={sel} selectedMediaId={selectedMediaId} onChange={change} onDeleted={() => setSelection(null)} onDuplicate={duplicateSel} onNotice={notify} />
         )}
         <SettingsPanel museum={museum} onChange={change} />
         <section className="panel">
@@ -814,7 +845,8 @@ export function App({ store, onSwitchFolder }: EditorProps) {
                     className="link"
                     onClick={() => {
                       const t = w.target;
-                      if (t.type !== 'settings') showTarget({ type: t.type, id: t.id });
+                      if (t.type === 'window') showTarget(t);
+                      else if (t.type !== 'settings') showTarget({ type: t.type, id: t.id });
                     }}
                   >
                     {w.message}

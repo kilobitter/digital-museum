@@ -19,18 +19,24 @@ interface NumProps {
   exclusiveMin?: boolean;
   step?: number;
   unit?: string;
+  /** Changing this puts the field back to `value` (a typed value was refused, so the field shows the old one again). */
+  revert?: number;
 }
 
 const fmt = (n: number) => String(Math.round(n * 1e4) / 1e4);
 
 /** Number input that tolerates half-typed values: only calls onChange for valid numbers in range. */
-export function NumField({ value, onChange, min, max, exclusiveMin, step = 0.1, unit }: NumProps) {
+export function NumField({ value, onChange, min, max, exclusiveMin, step = 0.1, unit, revert }: NumProps) {
   const [text, setText] = useState(fmt(value));
   const focused = useRef(false);
   useEffect(() => {
     if (!focused.current || Number(text) !== value) setText(fmt(value));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value]);
+  useEffect(() => {
+    if (revert) setText(fmt(value));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [revert]);
   const valid = (n: number) =>
     Number.isFinite(n) && (min === undefined || (exclusiveMin ? n > min : n >= min)) && (max === undefined || n <= max);
   const bad = text.trim() !== '' && !valid(Number(text));

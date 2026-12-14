@@ -108,6 +108,27 @@ export interface Wall {
   b: Vec2;
   /** Overrides settings.wallFinish for this whole wall (both faces and ends). */
   finish?: WallFinish;
+  /** Openings through this wall. Omitted when there are none. Additive in v4 (no version bump). */
+  windows?: WallWindow[];
+}
+
+/**
+ * A rectangular opening through a wall (both faces). The wall stays below `sill` and above `sill + height`.
+ * Additive in v4 (no version bump).
+ */
+export interface WallWindow {
+  /** Unique among this wall's windows (not museum-wide: copies of a wall keep their windows' ids). */
+  id: string;
+  /** Distance in metres from wall point `a` along the wall to the window's centre. */
+  t: number;
+  /** Opening width in metres, > 0. */
+  width: number;
+  /** Height of the opening's bottom edge above the floor, metres, >= 0. */
+  sill: number;
+  /** Opening height in metres, > 0. Top edge = sill + height. */
+  height: number;
+  /** A faint glass pane fills the opening. Omit for an open hole. */
+  glass?: true;
 }
 
 /**

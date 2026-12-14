@@ -158,7 +158,7 @@ export function mergeMuseum(host: Museum, guest: Museum, media: ReadonlyMap<stri
       takenWalls.add(id);
       wallMap.set(w.id, id);
       const finish = w.finish ? remapFinish(w.finish) : bakeWall ? { ...gWall } : undefined;
-      walls.push({ id, a: sh(w.a), b: sh(w.b), ...(finish ? { finish } : {}) });
+      walls.push({ id, a: sh(w.a), b: sh(w.b), ...(finish ? { finish } : {}), ...(w.windows?.length ? { windows: w.windows.map((x) => ({ ...x })) } : {}) });
       out.walls.push(id);
     }
   }

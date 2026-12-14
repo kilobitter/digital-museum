@@ -6,6 +6,7 @@ Workspace and baseline: /Users/ghijs/development/Digital museum, T1 0b933bc, T2 
 Routing: root Opus; builder Sonnet (user confirmed via /tasks, 2026-10-27)
 
 ## Accepted work and fixed contracts
+- T19 accepted (0 corrections), 2026-11-12, on branch feature/windows (from feature/shadows-preview-check): windows. `Wall.windows?: WallWindow[]` (id unique per wall, t/width/sill/height, glass?: true), src/shared/windows.ts, src/viewer/windowGeometry.ts (sill/lintel/jambs, one glass mesh), contact-shadow gaps, editor Window tool (O) with back-to-back partners, window selection/drag/inspector, paintings and windows block each other, doorway carries windows, Check window items. User decisions: per-window open/faint glass, clean cut, block + Check warns. Headless Brave renders + headless editor run; drag, inspector revert, Check click, height-break render and Quest unverified. Builder routing not confirmed via /tasks.
 - T18 accepted (1 correction cycle), 2026-11-06, on branch feature/shadows-preview-check: ceiling fans at exposed corners and free ends, jamb strips, ceilingExtent (strips and fans stop only at a real ceiling edge or height change), no ceiling fan where a T15 header continues a wall. Rendered in headless swiftshader; no Quest measurement. Open, not fixed: thin dark 1 px lines along some walls also appear with `?shadows=0`, so they are not from the shadow mesh; one was confirmed in pre-T16 code, likely a seam between wall pieces.
 - T17 accepted (0 corrections), 2026-11-06, on branch feature/shadows-preview-check (not merged): `?at=x,y,yaw` start pose (src/shared/startPose.ts, Player.start, xr.ts recentre), editor "From here" (src/editor/previewPose.ts), "Check" panel (src/editor/museumCheck.ts, CheckPanel.tsx), label layout moved to src/shared/labelLayout.ts. Browser-checked in a temp worktree; xr.ts and the failed-save notice have no runtime evidence. Check does not run from `npm run seal`. Builder routing not confirmed via /tasks.
 - T16 accepted (1 correction cycle), 2026-11-06, commit 5c23729: contact shadows in one merged mesh (src/viewer/contactShadows.ts), `?shadows=0`. Depth bias -2/-2 kept on evidence: floor areas have factor -1, so a smaller factor makes floor strips vanish. Known: 1 px, about 4 level line at ceiling joints of inner corners. Rendered in headless swiftshader; no Quest measurement. Builder routing not confirmed via /tasks.
@@ -33,6 +34,7 @@ Routing: root Opus; builder Sonnet (user confirmed via /tasks, 2026-10-27)
 - 2026-10-27 user desktop check of viewer: renders well, work labels correct. Audio zones and wall collision confirmed working on desktop. XR untested.
 
 ## Next actions
+User tries windows on branch feature/windows (editor: Window tool O; viewer: open and glass windows).
 User tries T16/T17 on branch feature/shadows-preview-check -> Quest test, comparing `?shadows=0` -> user decides on merging to main (a push to main deploys).
 
 ## Standing user authorizations

@@ -1,7 +1,8 @@
 // Pure editor operations on an immutable Museum. No React, no DOM.
-import type { AudioZone, MediaItem, Museum, MuseumSettings, Vec2, Wall, WallFinish, WallSide, Work, ZoneShape } from '../shared/museum';
+import type { AudioZone, MediaItem, Museum, MuseumSettings, Vec2, Wall, WallFinish, WallSide, WallWindow, Work, ZoneShape } from '../shared/museum';
 import { closestPointOnSegment, wallLength, wallNormal } from '../shared/geometry';
 import { wallSideHeight } from '../shared/roomHeights';
+import { paintingHitsWindow, windowSpan, windowTopLimit } from '../shared/windows';
 import { textureUsage } from '../shared/finishes';
 
 export const EPS = 1e-4;
@@ -100,10 +101,25 @@ export function deleteWall(m: Museum, wallId: string): Museum {
 
 // ---------- works ----------
 
+/** Height of a painting shown `width` m wide (the image's aspect ratio; square when its size is unknown). */
+export function paintingHeight(m: Museum, mediaId: string, width: number): number {
+  const media = findMedia(m, mediaId);
+  if (media?.width && media.height) return (width * media.height) / media.width;
+  return width;
+}
+
 export function imageHeight(m: Museum, work: Work): number {
-  const media = findMedia(m, work.mediaId);
-  if (media?.width && media.height) return (work.width * media.height) / media.width;
-  return work.width;
+  return paintingHeight(m, work.mediaId, work.width);
+}
+
+export const WINDOW_IN_THE_WAY = 'A window is in the way there.';
+
+/** The first window of the painting's wall that the painting (frame included) would cover, if any. Either face of the wall counts. */
+export function windowHitBy(m: Museum, work: Pick<Work, 'wallId' | 'mediaId' | 't' | 'width' | 'centerHeight'>): WallWindow | undefined {
+  const windows = findWall(m, work.wallId)?.windows;
+  if (!windows?.length) return undefined;
+  const h = paintingHeight(m, work.mediaId, work.width);
+  return windows.find((w) => paintingHitsWindow(work, h, w));
 }
 
 /** Clamp t so the whole work stays on its wall (centred when the wall is shorter than the work). */
@@ -154,6 +170,7 @@ export function hangWork(m: Museum, mediaId: string, target: HangTarget): { muse
     centerHeight: 1.5,
     width,
   };
+  if (windowHitBy(m, work)) return null; // never hung over a window
   return { museum: { ...m, works: [...m.works, work] }, id };
 }
 
@@ -214,17 +231,34 @@ export function fillWall(m: Museum, wallId: string, opts: FillOptions, rng: () =
   for (const t of ts) {
     const pick = pickRandomPainting(cur, rng, prev);
     if (!pick) break;
+    if (windowHitBy(cur, { wallId, mediaId: pick.id, t, centerHeight: opts.centerHeight, width: opts.width })) continue; // a window takes this spot
     const id = newId('work', taken);
     taken.add(id);
     added.push({ id, mediaId: pick.id, wallId, side: opts.side, t, centerHeight: opts.centerHeight, width: opts.width });
     prev = pick.id;
     cur = { ...cur, works: [...cur.works, added[added.length - 1]] };
   }
+  if (added.length === 0) return { ok: false, reason: 'Every spot on this face is taken by a window.' };
   return { ok: true, museum: cur, count: added.length };
 }
 
+export type WorkEdit = { ok: true; museum: Museum } | { ok: false; reason: string };
+
+const GEOMETRY_KEYS = ['t', 'width', 'centerHeight', 'mediaId', 'wallId'] as const;
+
+/** Changes a work. Refused when the change would put the painting over a window (the museum stays as it was). */
+export function tryEditWork(m: Museum, id: string, patch: Partial<Omit<Work, 'id'>>): WorkEdit {
+  const w = findWork(m, id);
+  if (!w) return { ok: true, museum: m };
+  const next = { ...w, ...patch };
+  if (GEOMETRY_KEYS.some((k) => k in patch) && windowHitBy(m, next)) return { ok: false, reason: WINDOW_IN_THE_WAY };
+  return { ok: true, museum: { ...m, works: m.works.map((x) => (x.id === id ? next : x)) } };
+}
+
+/** Like tryEditWork, but a refused change returns the museum unchanged. */
 export function updateWork(m: Museum, id: string, patch: Partial<Omit<Work, 'id'>>): Museum {
-  return { ...m, works: m.works.map((w) => (w.id === id ? { ...w, ...patch } : w)) };
+  const r = tryEditWork(m, id, patch);
+  return r.ok ? r.museum : m;
 }
 
 /** Turns the label on or off for these works. Showing it removes the field, so museum.json stays as it was. */
@@ -384,9 +418,9 @@ export function removeMedia(m: Museum, mediaId: string): Museum | null {
 // ---------- warnings ----------
 
 export interface EditorWarning {
-  kind: 'past-wall-end' | 'overlap' | 'above-wall' | 'below-floor' | 'zone-no-audio' | 'spawn-in-wall' | 'texture-missing';
+  kind: 'past-wall-end' | 'overlap' | 'above-wall' | 'below-floor' | 'zone-no-audio' | 'spawn-in-wall' | 'texture-missing' | 'window-past-wall-end' | 'window-above-wall';
   message: string;
-  target: { type: 'work' | 'zone' | 'spawn' | 'wall' | 'settings' | 'area'; id: string };
+  target: { type: 'work' | 'zone' | 'spawn' | 'wall' | 'settings' | 'area'; id: string } | { type: 'window'; wallId: string; id: string };
 }
 
 export function computeWarnings(m: Museum): EditorWarning[] {
@@ -408,6 +442,20 @@ export function computeWarnings(m: Museum): EditorWarning[] {
       out.push({ kind: 'above-wall', message: `Work ${label(w)} reaches above the wall top (${round4(w.centerHeight + h / 2)} m > ${top} m)`, target: { type: 'work', id: w.id } });
     if (w.centerHeight - h / 2 < -tol)
       out.push({ kind: 'below-floor', message: `Work ${label(w)} hangs below the floor`, target: { type: 'work', id: w.id } });
+  }
+
+  for (const wall of m.walls) {
+    if (!wall.windows?.length) continue;
+    const len = wallLength(wall);
+    for (const win of wall.windows) {
+      const target = { type: 'window' as const, wallId: wall.id, id: win.id };
+      const span = windowSpan(win);
+      if (span.t0 < -tol || span.t1 > len + tol)
+        out.push({ kind: 'window-past-wall-end', message: `A window extends past the end of its wall (${wall.id})`, target });
+      const top = windowTopLimit(m, wall, span.t0, span.t1);
+      if (win.sill + win.height > top + tol)
+        out.push({ kind: 'window-above-wall', message: `A window reaches above the wall top (${round4(win.sill + win.height)} m > ${top} m, wall ${wall.id})`, target });
+    }
   }
 
   for (let i = 0; i < m.works.length; i++) {

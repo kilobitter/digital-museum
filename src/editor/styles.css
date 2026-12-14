@@ -70,7 +70,7 @@ h3 { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06
 .canvas-wrap { position: absolute; inset: 0; background: var(--bg); touch-action: none; user-select: none; }
 .canvas-wrap svg { display: block; }
 .tool-select { cursor: default; }
-.tool-wall, .tool-room, .tool-door, .tool-zoneRect, .tool-zoneCircle, .tool-spawn, .tool-work { cursor: crosshair; }
+.tool-wall, .tool-room, .tool-door, .tool-window, .tool-zoneRect, .tool-zoneCircle, .tool-spawn, .tool-work { cursor: crosshair; }
 .space, .tool-pan { cursor: grab; }
 .panning { cursor: grabbing; }
 .grid-minor { stroke: var(--grid-minor); stroke-width: 1; vector-effect: non-scaling-stroke; }
@@ -84,6 +84,7 @@ h3 { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06
 .work { stroke: var(--work); stroke-linecap: butt; }
 .work.selected { stroke: #a85a10; }
 .work.ghost { opacity: 0.5; }
+.work.ghost.bad { stroke: var(--danger); }
 .handle { fill: #fff; stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 .dim-label { fill: var(--accent); font-family: ui-monospace, Menlo, monospace; pointer-events: none; }
 .zone-shape { fill: rgba(26, 158, 143, 0.14); stroke: var(--zone); stroke-width: 1.5; stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; }
@@ -212,6 +213,7 @@ body.lib-resizing * { cursor: row-resize !important; }
 .wall-preview-edge { fill: none; stroke: var(--muted); stroke-width: 1.5; }
 .wall-preview-painting { fill: rgba(217, 130, 43, 0.14); stroke: var(--work); stroke-width: 2; }
 .wall-preview-painting.overflow { fill: rgba(192, 57, 43, 0.14); stroke: var(--danger); }
+.wall-preview-window { fill: rgba(59, 155, 224, 0.12); stroke: #3b9be0; stroke-width: 1.5; stroke-dasharray: 4 3; }
 .wall-preview-center { fill: var(--ok); }
 .wall-preview-caption { padding: 3px 8px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; text-align: center; }
 .multi-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 8px; }
@@ -234,3 +236,10 @@ body.lib-resizing * { cursor: row-resize !important; }
 .warnings li.check-info::before { content: 'i'; color: var(--muted); }
 .check-stale { background: #fff4d6; border: 1px solid #e6c768; border-radius: 6px; padding: 4px 8px; margin: 6px 0; color: #5b4500; }
 .check-clear { margin: 8px 0; }
+
+/* Windows on the blueprint: a gap in the wall outline with thin edges; glass adds a pane line. */
+.window-gap { stroke: var(--bg); stroke-linecap: butt; pointer-events: none; }
+.window-edge { stroke: var(--ink); stroke-width: 1.5px; vector-effect: non-scaling-stroke; pointer-events: none; }
+.window-pane { stroke: #3b9be0; stroke-width: 2px; vector-effect: non-scaling-stroke; pointer-events: none; }
+.window-halo { stroke: var(--accent); opacity: 0.35; stroke-linecap: butt; pointer-events: none; }
+.window.selected .window-edge { stroke: var(--accent); }

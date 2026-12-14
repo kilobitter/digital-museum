@@ -20,6 +20,8 @@ export function wallGeometry(
   uOffset: { front: number; back: number } = { front: 0, back: 0 },
   /** partial end faces: world height (box bottom is 0) at which a face starts, running up to the top of the box */
   steps: { start?: number | null; end?: number | null } = {},
+  /** metres added to v on the long faces and the end faces, for a box whose bottom is not at the floor (a lintel) */
+  vOffset = 0,
 ): THREE.BufferGeometry {
   const geo = new THREE.BoxGeometry(length, height, thickness);
   const pos = geo.getAttribute('position');
@@ -30,9 +32,9 @@ export function wallGeometry(
     const x = pos.getX(i) + hx, y = pos.getY(i) + hy, z = pos.getZ(i) + hz; // 0..size
     const nx = nrm.getX(i), ny = nrm.getY(i), nz = nrm.getZ(i);
     let u: number, v: number;
-    if (Math.abs(nx) > 0.5) { u = nx > 0 ? thickness - z : z; v = y; } // end faces
+    if (Math.abs(nx) > 0.5) { u = nx > 0 ? thickness - z : z; v = y + vOffset; } // end faces
     else if (Math.abs(ny) > 0.5) { u = x + uOffset.front; v = ny > 0 ? z : thickness - z; } // top / bottom
-    else { u = nz > 0 ? x + uOffset.front : length - x + uOffset.back; v = y; } // long faces
+    else { u = nz > 0 ? x + uOffset.front : length - x + uOffset.back; v = y + vOffset; } // long faces
     uv.setXY(i, u / tileSize, v / tileSize);
   }
   uv.needsUpdate = true;
@@ -51,8 +53,16 @@ export function wallGeometry(
 
 /** Face at the +x (sign 1) or -x end of the box, from world height `from` up to `height`, facing outward. */
 function endStepFace(sign: 1 | -1, from: number, length: number, height: number, thickness: number, tileSize: number): THREE.BufferGeometry {
-  const x = (sign * length) / 2, hz = thickness / 2, hy = height / 2;
-  const y0 = from - hy, y1 = hy;
+  return endFaceGeometry(sign, (sign * length) / 2, from - height / 2, height / 2, height / 2, thickness, tileSize, 0);
+}
+
+/**
+ * A wall end face at local x, spanning local y `y0`..`y1` across the whole thickness, facing +x (sign 1) or -x.
+ * `hy` is the box's half height and `vOffset` the world height of the box's bottom, so v = world height / tileSize.
+ * Used for the box ends and, in windowGeometry.ts, for the jambs of an opening.
+ */
+export function endFaceGeometry(sign: 1 | -1, x: number, y0: number, y1: number, hy: number, thickness: number, tileSize: number, vOffset: number): THREE.BufferGeometry {
+  const hz = thickness / 2;
   // counter-clockwise seen from outside; for +x: (y0,z0) (y1,z0) (y1,z1) (y0,z1)
   const zs: [number, number, number][] = [[y0, -hz, 0], [y1, -hz, 0], [y1, hz, 0], [y0, hz, 0]];
   const order = sign === 1 ? [0, 1, 2, 3] : [3, 2, 1, 0];
@@ -62,7 +72,7 @@ function endStepFace(sign: 1 | -1, from: number, length: number, height: number,
     pos.push(x, y, z);
     nrm.push(sign, 0, 0);
     const lz = z + hz; // 0..thickness, as in the box's end faces
-    uv.push((sign > 0 ? thickness - lz : lz) / tileSize, (y + hy) / tileSize);
+    uv.push((sign > 0 ? thickness - lz : lz) / tileSize, (y + hy + vOffset) / tileSize);
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));

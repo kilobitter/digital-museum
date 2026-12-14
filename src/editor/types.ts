@@ -1,4 +1,4 @@
-export type Tool = 'select' | 'pan' | 'wall' | 'room' | 'door' | 'work' | 'zoneRect' | 'zoneCircle' | 'spawn' | 'areaRect' | 'areaFill';
+export type Tool = 'select' | 'pan' | 'wall' | 'room' | 'door' | 'window' | 'work' | 'zoneRect' | 'zoneCircle' | 'spawn' | 'areaRect' | 'areaFill';
 
 /** Editing layer: Build = walls, works, zones, spawn; Areas = floor/ceiling areas only. */
 export type Layer = 'build' | 'areas';
@@ -8,6 +8,7 @@ export type Selection =
   | { type: 'wall'; id: string }
   | { type: 'work'; id: string }
   | { type: 'zone'; id: string }
+  | { type: 'window'; wallId: string; id: string }
   | { type: 'spawn' }
   | { type: 'area'; id: string }
   | null;
@@ -22,6 +23,7 @@ export const TOOLS: ToolDef[] = [
   { tool: 'wall', key: 'W', label: 'Wall', hint: 'Click to chain walls. Esc or right-click ends the chain.', layer: 'build' },
   { tool: 'room', key: 'R', label: 'Room', hint: 'Drag a rectangle to make four walls.', layer: 'build' },
   { tool: 'door', key: 'D', label: 'Door', hint: 'Hover a wall and click to cut a doorway, through back-to-back walls of neighbouring rooms too. Paintings in the way are taken down (Undo brings them back).', layer: 'build' },
+  { tool: 'window', key: 'O', label: 'Window', hint: 'Hover a wall and click to put in a window, through back-to-back walls too. Set size and glass in the bar below.', layer: 'build' },
   { tool: 'work', key: 'H', label: 'Hang', hint: 'Select a painting in the library (or switch on Random painting), then click near a wall face.', layer: 'build' },
   { tool: 'zoneRect', key: 'Z', label: 'Zone', hint: 'Drag a rectangular audio zone.', layer: 'build' },
   { tool: 'zoneCircle', key: 'C', label: 'Circle', hint: 'Drag from the centre for a circular audio zone.', layer: 'build' },

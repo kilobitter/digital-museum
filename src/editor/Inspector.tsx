@@ -4,12 +4,14 @@ import { defaultSky } from '../shared/validate';
 import { wallLength } from '../shared/geometry';
 import {
   coincidentEndpoints, deleteWall, fillLayout, fillWall, deleteWork, deleteZone, findMedia, findWall, findWork, findZone, flipWork, hungCount, imageHeight,
-  moveEndpoints, pickRandomPainting, round4, setSpawn, setWallFinish, setWorksLabel, withGradient, setWorkT, setWorkWidth, updateMedia, updateSettings, updateWork,
+  clampT, moveEndpoints, pickRandomPainting, round4, setSpawn, setWallFinish, setWorksLabel, withGradient, tryEditWork, updateMedia, updateSettings,
   updateZone,
 } from './model';
 import { Field, NumField } from './fields';
 import { ceilingModeOf, deleteArea, findArea, reorderArea, setAreaRect, setCeilingMode, updateArea, type CeilingMode, type Reorder } from './areaModel';
 import type { Selection } from './types';
+import { WINDOW_MAX_W, WINDOW_MIN_H, WINDOW_MIN_W, deleteWindow, findWindow, tryEditWindow, type WindowPatch } from './windowModel';
+import { windowTopLimit } from '../shared/windows';
 
 interface Props {
   museum: Museum;
@@ -22,6 +24,8 @@ interface Props {
   onDeleted(): void;
   /** Duplicate the selection (areas: same path as Ctrl/Cmd+D). */
   onDuplicate?(): void;
+  /** Says why an edit was refused (a painting or window in the way). */
+  onNotice?(msg: string): void;
 }
 
 const title = (x: MediaItem) => x.title || x.name;
@@ -136,7 +140,13 @@ function FillWallPanel({ museum: m, wall, onChange }: { museum: Museum; wall: Wa
   );
 }
 
-export function Inspector({ museum: m, mediaUrl, selection, selectedMediaId, onChange, onDeleted, onDuplicate }: Props) {
+export function Inspector({ museum: m, mediaUrl, selection, selectedMediaId, onChange, onDeleted, onDuplicate, onNotice }: Props) {
+  // bumped when a typed value is refused, so the number fields go back to the old value
+  const [revert, setRevert] = useState(0);
+  const refused = (reason: string) => {
+    onNotice?.(reason);
+    setRevert((n) => n + 1);
+  };
   const del = (fn: (m: Museum) => Museum) => (
     <button
       className="danger"
@@ -190,12 +200,18 @@ export function Inspector({ museum: m, mediaUrl, selection, selectedMediaId, onC
     const images = m.media.filter((x) => x.kind === 'image');
     const media = findMedia(m, w.mediaId);
     const sharedBy = hungCount(m, w.mediaId);
+    const wall = findWall(m, w.wallId);
+    const editWork = (patch: Parameters<typeof tryEditWork>[2], key?: string) => {
+      const r = tryEditWork(m, w.id, patch);
+      if (r.ok) onChange(r.museum, key);
+      else refused(r.reason);
+    };
     return (
       <section className="panel">
         <h3>Work <span className="muted">{imageHeight(m, w).toFixed(2)} m tall</span></h3>
         {media && <img className="inspector-thumb" src={mediaUrl(media.file)} alt="" />}
         <Field label="Painting">
-          <select value={w.mediaId} onChange={(e) => onChange(updateWork(m, w.id, { mediaId: e.target.value }))}>
+          <select value={w.mediaId} onChange={(e) => editWork({ mediaId: e.target.value })}>
             {images.map((i) => <option key={i.id} value={i.id}>{title(i)}</option>)}
           </select>
         </Field>
@@ -204,7 +220,7 @@ export function Inspector({ museum: m, mediaUrl, selection, selectedMediaId, onC
             title="Swap for a random painting (unhung ones first)"
             onClick={() => {
               const pick = pickRandomPainting(m, Math.random, w.mediaId);
-              if (pick && pick.id !== w.mediaId) onChange(updateWork(m, w.id, { mediaId: pick.id }));
+              if (pick && pick.id !== w.mediaId) editWork({ mediaId: pick.id });
             }}
           >
             Pick another
@@ -217,14 +233,54 @@ export function Inspector({ museum: m, mediaUrl, selection, selectedMediaId, onC
         </label>
         {media && !w.hideLabel && <LabelFields museum={m} media={media} onChange={onChange} />}
         <div className="grid2">
-          <Field label="Width"><NumField value={w.width} min={0} exclusiveMin onChange={(v) => onChange(setWorkWidth(m, w.id, v), k('width'))} unit="m" /></Field>
-          <Field label="Centre height"><NumField value={w.centerHeight} onChange={(v) => onChange(updateWork(m, w.id, { centerHeight: v }), k('h'))} unit="m" /></Field>
-          <Field label="Position (t)"><NumField value={w.t} min={0} onChange={(v) => onChange(setWorkT(m, w.id, v), k('t'))} unit="m" /></Field>
+          <Field label="Width"><NumField value={w.width} min={0} exclusiveMin revert={revert} onChange={(v) => editWork({ width: v }, k('width'))} unit="m" /></Field>
+          <Field label="Centre height"><NumField value={w.centerHeight} revert={revert} onChange={(v) => editWork({ centerHeight: v }, k('h'))} unit="m" /></Field>
+          <Field label="Position (t)"><NumField value={w.t} min={0} revert={revert} onChange={(v) => editWork({ t: wall ? clampT(wall, w.width, v) : v }, k('t'))} unit="m" /></Field>
           <Field label="Face">
             <button onClick={() => onChange(flipWork(m, w.id))}>{w.side === 1 ? 'Side +  (flip)' : 'Side −  (flip)'}</button>
           </Field>
         </div>
         {del((x) => deleteWork(x, w.id))}
+      </section>
+    );
+  }
+
+  if (selection?.type === 'window') {
+    const wall = findWall(m, selection.wallId);
+    const win = findWindow(m, selection.wallId, selection.id);
+    if (!wall || !win) return null;
+    const k = (f: string) => `${wall.id}.${win.id}.${f}`;
+    const edit = (patch: WindowPatch, key?: string) => {
+      const r = tryEditWindow(m, wall.id, win.id, patch);
+      if (r.ok) onChange(r.museum, key);
+      else refused(r.reason);
+    };
+    const top = windowTopLimit(m, wall, win.t - win.width / 2, win.t + win.width / 2);
+    return (
+      <section className="panel">
+        <h3>Window <span className="muted">{win.width.toFixed(2)} × {win.height.toFixed(2)} m</span></h3>
+        <div className="grid2">
+          <Field label="Width"><NumField value={win.width} min={WINDOW_MIN_W} max={WINDOW_MAX_W} revert={revert} onChange={(v) => edit({ width: v }, k('width'))} unit="m" /></Field>
+          <Field label="Height"><NumField value={win.height} min={WINDOW_MIN_H} max={Math.max(WINDOW_MIN_H, top - win.sill)} revert={revert} onChange={(v) => edit({ height: v }, k('height'))} unit="m" /></Field>
+          <Field label="Sill"><NumField value={win.sill} min={0} max={Math.max(0, top - WINDOW_MIN_H)} revert={revert} onChange={(v) => edit({ sill: v }, k('sill'))} unit="m" /></Field>
+          <Field label="Position (t)"><NumField value={win.t} min={0} revert={revert} onChange={(v) => edit({ t: v }, k('t'))} unit="m" /></Field>
+        </div>
+        <Field label="Glass">
+          <select value={win.glass ? 'glass' : 'open'} onChange={(e) => edit({ glass: e.target.value === 'glass' })}>
+            <option value="open">Open</option>
+            <option value="glass">Faint glass</option>
+          </select>
+        </Field>
+        <p className="hint">The opening goes through both faces of the wall. Sill is the height of its bottom edge.</p>
+        <button
+          className="danger"
+          onClick={() => {
+            onChange(deleteWindow(m, wall.id, win.id));
+            onDeleted();
+          }}
+        >
+          Delete
+        </button>
       </section>
     );
   }
