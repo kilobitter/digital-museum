@@ -3,6 +3,7 @@ import { defaultMuseum } from '../shared/validate';
 import { LAYER_STEP, areaQuads, decomposeCeiling, neededTextureIds, stackLevels, stepQuad, surfaceQuad, uncoveredSteps, wallFinishKey } from './surfaces';
 import type { Wall } from '../shared/museum';
 import { wallEnds, wallSpans } from './wallJoints';
+import { computeInside } from './inside';
 
 const attr = (g: ReturnType<typeof surfaceQuad>, name: string) => g.getAttribute(name);
 
@@ -319,5 +320,52 @@ describe('wallFinishKey', () => {
     expect(wallFinishKey({ ...a, colorTop: '#FFFFFF' }, false)).toBe(wallFinishKey({ ...a, colorTop: '#ffffff' }, false));
     expect(wallFinishKey({ ...a, colorTop: '#ffffff' }, false)).not.toBe(wallFinishKey(a, false));
     expect(wallFinishKey({ ...a, colorTop: '#ffffff' }, false)).not.toBe(wallFinishKey({ ...a, colorTop: '#000000' }, false));
+  });
+});
+
+describe('decomposeCeiling with the inside of the museum (T21)', () => {
+  const R = (x: number, y: number, w: number, h: number) => ({ x, y, w, h });
+  const base = { color: '#ffffff', tileSize: 1 };
+  const B = R(-2, -2, 14, 10);
+  const wall = (id: string, ax: number, ay: number, bx: number, by: number): Wall => ({ id, a: { x: ax, y: ay }, b: { x: bx, y: by } });
+  const museumOf = (walls: Wall[], areas: import('../shared/museum').Area[]) => {
+    const m = defaultMuseum();
+    m.settings.wallThickness = 0.2;
+    m.settings.spawn = { x: 2, y: 2, yawDeg: 0 };
+    m.walls = walls;
+    m.areas = areas;
+    return m;
+  };
+  const square = [wall('n', 0, 0, 4, 0), wall('e', 4, 0, 4, 4), wall('s', 4, 4, 0, 4), wall('w', 0, 4, 0, 0)];
+  const area = (id: string, rect: ReturnType<typeof R>, extra: object) => ({ id, name: id, rect, ...extra }) as import('../shared/museum').Area;
+  const overlap = (a: ReturnType<typeof R>, b: ReturnType<typeof R>) => Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > 1e-9 && Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) > 1e-9;
+
+  it('has no ceiling rect outside; the ceiling is exactly the inside', () => {
+    const m = museumOf(square, []);
+    const inside = computeInside(m, B);
+    const p = decomposeCeiling(B, base, m.areas, 3, inside);
+    const rects = p.groups.flatMap((g) => g.rects);
+    expect(rects.reduce((s, r) => s + r.w * r.h, 0)).toBeCloseTo(4.2 * 4.2, 6);
+    for (const r of rects) expect(inside.rects.some((i) => r.x >= i.x - 1e-9 && r.y >= i.y - 1e-9 && r.x + r.w <= i.x + i.w + 1e-9 && r.y + r.h <= i.y + i.h + 1e-9)).toBe(true);
+    expect(p.steps).toEqual([]);
+  });
+  it('a roomHeight area partly outside the walls still gets its ceiling, with no step to the outside', () => {
+    const m = museumOf(square, [area('h', R(3, 1, 3, 2), { roomHeight: 5 })]);
+    const inside = computeInside(m, B);
+    const p = decomposeCeiling(B, base, m.areas, 3, inside);
+    const tall = p.groups.find((g) => g.height === 5)!;
+    expect(tall.rects.reduce((s, r) => s + r.w * r.h, 0)).toBeCloseTo(3 * 2, 6);
+    // the only steps are between the tall area and the room (x = 3 inside the room, y = 1 and 3 up to the wall face at x = 4.1)
+    for (const s of p.steps) {
+      for (const e of [s.a, s.b]) expect(inside.contains({ x: e.x + s.normal.x * 1e-4, y: e.y + s.normal.y * 1e-4 })).toBe(true);
+    }
+    for (const g of p.groups) for (const r of g.rects) expect(overlap(r, R(4.1, -2, 8, 10)) && g.height !== 5).toBe(false);
+  });
+  it('without an inside plan the result is unchanged', () => {
+    const m = museumOf(square, [area('h', R(3, 1, 3, 2), { roomHeight: 5 })]);
+    expect(decomposeCeiling(B, base, m.areas, 3)).toEqual(decomposeCeiling(B, base, m.areas, 3, undefined));
+    const fb = computeInside(museumOf(square.slice(0, 3), []), B);
+    expect(fb.fallback).toBe(true);
+    expect(decomposeCeiling(B, base, [], 3, fb).groups[0].rects.reduce((s, r) => s + r.w * r.h, 0)).toBeCloseTo(B.w * B.h, 6);
   });
 });

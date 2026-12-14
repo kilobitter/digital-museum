@@ -4,6 +4,7 @@ import { defaultMuseum } from '../shared/validate';
 import type { Museum } from '../shared/museum';
 import { computeFloorBounds } from './collision';
 import { Player } from './player';
+import { computeInside } from './inside';
 
 function museum(): Museum {
   const m = defaultMuseum();
@@ -48,5 +49,35 @@ describe('Player start', () => {
     expect(p.headPlan().x).toBeCloseTo(-3);
     expect(p.headPlan().y).toBeCloseTo(4);
     expect(p.camera.getWorldDirection(new THREE.Vector3()).x).toBeCloseTo(1);
+  });
+});
+
+describe('Player movement outside the museum (T21)', () => {
+  const closed = () => {
+    const m = defaultMuseum();
+    m.settings.spawn = { x: 2, y: 2, yawDeg: 0 };
+    m.settings.wallThickness = 0.2;
+    // a room with a free-standing area-covered terrace to the east and open ground beyond
+    m.walls = [
+      { id: 'n', a: { x: 0, y: 0 }, b: { x: 4, y: 0 } }, { id: 's', a: { x: 4, y: 4 }, b: { x: 0, y: 4 } }, { id: 'w', a: { x: 0, y: 4 }, b: { x: 0, y: 0 } },
+      { id: 'e1', a: { x: 4, y: 0 }, b: { x: 4, y: 1 } }, { id: 'e2', a: { x: 4, y: 3 }, b: { x: 4, y: 4 } },
+    ];
+    m.areas = [{ id: 't', name: 't', rect: { x: 4, y: 1, w: 1, h: 2 }, floor: { color: '#fff', tileSize: 1 } }];
+    return m;
+  };
+  it('walks through the area-covered doorway but not off its far edge', () => {
+    const m = closed();
+    const b = computeFloorBounds(m, 2);
+    const inside = computeInside(m, { x: b.minX, y: b.minY, w: b.maxX - b.minX, h: b.maxY - b.minY });
+    expect(inside.fallback).toBe(false);
+    const p = new Player(new THREE.PerspectiveCamera(), m, b, undefined, inside);
+    for (let i = 0; i < 60; i++) p.moveBy({ x: 0.1, y: 0 }); // 6 m east along y = 2
+    expect(p.headPlan().x).toBeGreaterThan(4.5);
+    expect(p.headPlan().x).toBeLessThanOrEqual(5.0);
+    expect(inside.contains(p.headPlan())).toBe(true);
+    // without an inside plan the same walk continues
+    const q = new Player(new THREE.PerspectiveCamera(), m, b);
+    for (let i = 0; i < 60; i++) q.moveBy({ x: 0.1, y: 0 });
+    expect(q.headPlan().x).toBeGreaterThan(7.5);
   });
 });

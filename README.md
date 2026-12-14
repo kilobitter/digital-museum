@@ -53,7 +53,11 @@ on purpose: if it is taken, the server stops instead of quietly picking another 
   the floor to top colour at the wall top, no rotation); floors and ceilings have no gradient.
 - **Floors and ceilings**: the museum settings hold a default floor finish and ceiling finish (colour,
   or texture times colour, tiled at a size in metres). Floor and ceiling textures are aligned to the
-  world origin, so neighbouring surfaces with the same finish continue seamlessly.
+  world origin, so neighbouring surfaces with the same finish continue seamlessly. The visitor view only
+  draws a floor and ceiling inside the museum: a spot counts as inside when walls enclose it or an area
+  covers it (any kind of area, so an area also closes a gap in the walls). Everything else is outside, with
+  no floor or ceiling, so the sky shows through windows, and visitors cannot walk or teleport there. If the
+  spawn point is not inside, the viewer falls back to a floor and ceiling everywhere and warns about it.
 - **Areas** are rectangles that override the floor and/or ceiling finish inside them. They live on their
   own editing layer so walls never get in the way: press `A` (or click the layer button at the top of
   the toolbar) to switch between **Build** (walls, works, zones, spawn) and **Areas**. On the Areas layer

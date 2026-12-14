@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { closestPointOnSegment, wallDirection, wallLength, wallNormal } from '../shared/geometry';
 import type { Museum, Vec2, Wall } from '../shared/museum';
+import type { InsidePlan } from './inside';
 import type { PaintingSlot } from './scene';
 import { areaQuads, type CeilingGroup, type CeilingStep } from './surfaces';
 import type { WallEnd, WallPiece } from './wallJoints';
@@ -41,6 +42,11 @@ export interface ContactShadowInput {
   headers?: readonly { step: CeilingStep; wall: Wall }[];
   /** The windows scene.ts draws, per wall id (T19): no wall foot or ceiling joint where a window reaches the floor or the top. */
   windows?: ReadonlyMap<string, readonly WindowCut[]>;
+  /**
+   * Where the floor is (T21): nothing is drawn on a wall face whose floor side is outside, and floor fans that would reach the
+   * outside are dropped. Without it (or when `fallback`) the whole plan counts as inside.
+   */
+  inside?: InsidePlan;
 }
 
 type V3 = [number, number, number];
@@ -76,7 +82,7 @@ class Accumulator {
    * A fan along chord a1-a2 at height y: a ring of radius `r` around it, swept from angle `a0` by `sweep` (plan angles), facing `n`
    * (up on a floor, down on a ceiling). `r` may be a function of a ray's start point and unit direction (0 = no ray).
    */
-  fan(a1: Vec2, a2: Vec2, a0: number, sweep: number, y: number, r: number | ((q: Vec2, dir: Vec2) => number), peak: number, n: V3 = [0, 1, 0], segs = ARC_SEGMENTS): void {
+  fan(a1: Vec2, a2: Vec2, a0: number, sweep: number, y: number, r: number | ((q: Vec2, dir: Vec2) => number), peak: number, n: V3 = [0, 1, 0], segs = ARC_SEGMENTS, keep?: (x: number, z: number) => boolean): void {
     const radii: number[] = [];
     for (let k = 0; k <= segs; k++) {
       const t = k / segs, ang = a0 + sweep * t;
@@ -91,7 +97,13 @@ class Accumulator {
       return out;
     };
     const rows = [ring(0), ring(1), ring(2)];
-    for (let j = 0; j < 2; j++) for (let k = 0; k < segs; k++) this.quad(rows[j][k], rows[j][k + 1], rows[j + 1][k + 1], rows[j + 1][k], n);
+    for (let j = 0; j < 2; j++) {
+      for (let k = 0; k < segs; k++) {
+        const q = [rows[j][k], rows[j][k + 1], rows[j + 1][k + 1], rows[j + 1][k]];
+        if (keep && !q.every((v) => keep(v[0], v[2]))) continue; // a quad that reaches the outside is dropped
+        this.quad(q[0], q[1], q[2], q[3], n);
+      }
+    }
   }
 }
 
@@ -172,6 +184,8 @@ function limitSpans(s0: number, s1: number, limits: { a: number; b: number; limi
 
 export function contactShadowGeometry(input: ContactShadowInput): THREE.BufferGeometry | null {
   const { museum, pieces, ends, ceilings, slots, headers = [], windows } = input;
+  const plan = input.inside && !input.inside.fallback ? input.inside : undefined;
+  const floorKeep = plan ? (x: number, z: number) => plan.contains({ x, y: z }) : undefined;
   const T = museum.settings.wallThickness;
   const face = T / 2;
   const off = T / 2 + GAP;
@@ -225,6 +239,9 @@ export function contactShadowGeometry(input: ContactShadowInput): THREE.BufferGe
         const lo = Math.max(ia[0], ic[0]), hi = Math.min(ia[1], ic[1]);
         if (hi - lo > 1e-6) blocks.push([lo, hi]);
       }
+      // The floor beside this face is outside: no foot band, floor strip or foot strip there (the ceiling strips follow the ceiling rects).
+      // Probed on the face line and at the far edge of the floor strip, so no strip is left hanging over the outside.
+      const outsideFloor = plan ? [T / 2 + JOIN_EPS, T / 2 + FOOT_WIDTH].flatMap((o) => plan.outsideSpans({ x: w.a.x + n.x * o, y: w.a.y + n.y * o }, d, -T, wallLength(w) + T)) : [];
       const wcuts = windows?.get(w.id);
       for (const p of list) {
         const pc = wcuts ? pieceCuts(wcuts, p.from, p.to, p.top) : [];
@@ -233,7 +250,7 @@ export function contactShadowGeometry(input: ContactShadowInput): THREE.BufferGe
         const sillLimits = pc.filter((c) => c.y0 > 0).map((c) => ({ a: c.a, b: c.b, limit: c.y0 }));
         // A free end is closed by its cap face (and fans), so the strips reach that face's plane, leaving no hairline gap to the fans.
         const s0 = p.from - (p.capFrom ? GAP : 0), s1 = p.to + (p.capTo ? GAP : 0);
-        for (const [t0, t1] of subtract(s0, s1, floorBlocks.length ? [...blocks, ...floorBlocks] : blocks)) {
+        for (const [t0, t1] of subtract(s0, s1, [...blocks, ...floorBlocks, ...outsideFloor])) {
           // The floor strip starts at the wall face itself and the wall strip at y = 0, so no unshaded sliver is left
           // at the joint (a raised floor area hides whatever lies below it).
           const fw = Math.min(FOOT_WIDTH, p.top);
@@ -273,9 +290,10 @@ export function contactShadowGeometry(input: ContactShadowInput): THREE.BufferGe
         const corner = (sd: 1 | -1) => ({ x: w.a.x + d.x * s + nPlus.x * off * sd, y: w.a.y + d.y * s + nPlus.y * off * sd });
         const a0 = Math.atan2(nPlus.y, nPlus.x);
         const sweep = 2 * wrapAngle(Math.atan2(d.y * e, d.x * e) - a0);
-        acc.fan(corner(1), corner(-1), a0, sweep, fy, FOOT_WIDTH, FOOT_PEAK);
+        acc.fan(corner(1), corner(-1), a0, sweep, fy, FOOT_WIDTH, FOOT_PEAK, [0, 1, 0], ARC_SEGMENTS, floorKeep);
         const fw = Math.min(FOOT_WIDTH, p.top);
-        if (fw > 0.01) acc.strip([corner(1).x, 0, corner(1).y], [corner(-1).x, 0, corner(-1).y], [0, fw, 0], FOOT_PEAK, [d.x * e, 0, d.y * e]);
+        const capOutside = plan && !plan.contains({ x: w.a.x + d.x * (s + e * JOIN_EPS), y: w.a.y + d.y * (s + e * JOIN_EPS) });
+        if (fw > 0.01 && !capOutside) acc.strip([corner(1).x, 0, corner(1).y], [corner(-1).x, 0, corner(-1).y], [0, fw, 0], FOOT_PEAK, [d.x * e, 0, d.y * e]);
         // The ceiling above the end, per side (the two rooms may differ): a quarter fan and a jamb strip hanging from the ceiling.
         // A door header that continues this end already carries the shadow.
         const mid = { x: w.a.x + d.x * s, y: w.a.y + d.y * s };
@@ -325,7 +343,7 @@ export function contactShadowGeometry(input: ContactShadowInput): THREE.BufferGe
       const A = (c: NonNullable<typeof c1>, n: Vec2): Vec2 => ({ x: c.w.a.x + c.d.x * c.along + n.x * off, y: c.w.a.y + c.d.y * c.along + n.y * off });
       const a0 = Math.atan2(n1.y, n1.x);
       const sweep = wrapAngle(Math.atan2(n2.y, n2.x) - a0);
-      acc.fan(A(c1, n1), A(c2, n2), a0, sweep, fy, FOOT_WIDTH, FOOT_PEAK);
+      acc.fan(A(c1, n1), A(c2, n2), a0, sweep, fy, FOOT_WIDTH, FOOT_PEAK, [0, 1, 0], ARC_SEGMENTS, floorKeep);
       // The ceiling over the outer wedge, found just outside the corner along the bisector.
       const bis = { x: n1.x + n2.x, y: n1.y + n2.y }, bl = Math.hypot(bis.x, bis.y);
       const A1 = A(c1, n1), A2 = A(c2, n2);

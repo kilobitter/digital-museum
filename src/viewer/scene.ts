@@ -7,6 +7,7 @@ import type { Finish, MediaItem, Museum, Wall, WallFinish } from '../shared/muse
 import { computeFloorBounds, type Bounds } from './collision';
 import { MAX_WALL_TEXTURE, loadTexture } from './textures';
 import { areaQuads, decomposeCeiling, type CeilingGroup, type CeilingStep, finishKey, neededTextureIds, stepQuad, surfaceQuad, uncoveredSteps, wallFinishKey } from './surfaces';
+import { computeInside, type InsidePlan } from './inside';
 import { buildSky, type SkyDome } from './sky';
 import { applyWallGradient, doorHeaderGeometry, wallGeometry } from './wallGeometry';
 import { wallEnds, wallPieces, wallSpans } from './wallJoints';
@@ -40,6 +41,8 @@ export interface BuiltScene {
   bounds: Bounds;
   warnings: string[];
   slots: PaintingSlot[];
+  /** Where the floor and ceiling are (see inside.ts); the player may not walk outside it. */
+  inside: InsidePlan;
   /** The sky dome (already in `group`); call `sky.follow(camera)` every frame. */
   sky: SkyDome;
 }
@@ -120,7 +123,17 @@ export async function buildMuseumScene(
     return mat;
   };
   const baseRect = { x: bounds.minX, y: bounds.minY, w: bw, h: bd };
-  group.add(new THREE.Mesh(surfaceQuad(baseRect, 0, museum.settings.floorFinish.tileSize, 'up'), surfaceMat('floor', museum.settings.floorFinish, 1)));
+  // The base floor covers only the inside of the museum (one mesh; the rects share the world-aligned UVs).
+  const inside = computeInside(museum, baseRect);
+  if (inside.fallback) {
+    warnings.push(inside.reason === 'spawn'
+      ? 'floor: the spawn point is not enclosed by walls or covered by an area; floor and ceiling drawn everywhere'
+      : 'floor: the plan is too detailed to find the inside; floor and ceiling drawn everywhere');
+  }
+  {
+    const g = merged(inside.rects.map((r) => surfaceQuad(r, 0, museum.settings.floorFinish.tileSize, 'up')));
+    if (g) group.add(new THREE.Mesh(g, surfaceMat('floor', museum.settings.floorFinish, 1)));
+  }
   {
     // Floor areas are pulled forward so they never fight the base floor.
     const byMat = new Map<THREE.MeshLambertMaterial, THREE.BufferGeometry[]>();
@@ -139,7 +152,7 @@ export async function buildMuseumScene(
   const headers: { step: CeilingStep; wall: Wall }[] = [];
   let ceilingGroups: CeilingGroup[] = [];
   if (museum.settings.ceiling) {
-    const plan = decomposeCeiling(baseRect, museum.settings.ceilingFinish, museum.areas, H);
+    const plan = decomposeCeiling(baseRect, museum.settings.ceilingFinish, museum.areas, H, inside);
     ceilingGroups = plan.groups;
     const byMat = new Map<THREE.MeshLambertMaterial, THREE.BufferGeometry[]>();
     for (const grp of plan.groups) {
@@ -281,7 +294,7 @@ export async function buildMuseumScene(
 
   // Faked soft contact shadows (wall feet, ceiling joints, free ends, behind frames): ONE mesh, one draw call, no textures.
   if (options?.contactShadows !== false) {
-    const geo = contactShadowGeometry({ museum, pieces: wallPieceMap, ends, ceilings: ceilingGroups, slots, headers, windows: windowCuts });
+    const geo = contactShadowGeometry({ museum, pieces: wallPieceMap, ends, ceilings: ceilingGroups, slots, headers, windows: windowCuts, inside });
     if (geo) {
       const mesh = new THREE.Mesh(geo, contactShadowMaterial());
       mesh.name = 'contactShadows';
@@ -290,5 +303,5 @@ export async function buildMuseumScene(
     }
   }
 
-  return { group, bounds, warnings, slots, sky };
+  return { group, bounds, warnings, slots, sky, inside };
 }

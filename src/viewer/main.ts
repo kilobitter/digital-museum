@@ -127,7 +127,7 @@ async function main(): Promise<void> {
   } else if (new URLSearchParams(location.search).has('at')) {
     console.warn('[museum] ignoring ?at: expected at=x,y or at=x,y,yaw in metres and degrees');
   }
-  const player = new Player(camera, museum, built.bounds, start);
+  const player = new Player(camera, museum, built.bounds, start, built.inside);
   scene.add(player.rig);
 
   // Only what is needed around the spawn is loaded before the start screen; the rest streams while walking.

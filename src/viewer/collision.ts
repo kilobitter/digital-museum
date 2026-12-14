@@ -52,6 +52,29 @@ export function resolveMove(
   return cur;
 }
 
+/**
+ * resolveMove that also refuses to step from the inside onto an outside plan point (no floor there): the full move, else
+ * only its x part, else only its y part, else none. From a point that is already outside (e.g. a start outside) any move is
+ * allowed, so nobody gets trapped.
+ */
+export function resolveMoveInside(
+  pos: Vec2,
+  delta: Vec2,
+  walls: readonly Wall[],
+  thickness: number,
+  radius: number,
+  contains?: (p: Vec2) => boolean,
+): Vec2 {
+  const next = resolveMove(pos, delta, walls, thickness, radius);
+  if (!contains || contains(next) || !contains(pos)) return next;
+  for (const part of [{ x: delta.x, y: 0 }, { x: 0, y: delta.y }]) {
+    if (part.x === 0 && part.y === 0) continue;
+    const n = resolveMove(pos, part, walls, thickness, radius);
+    if (contains(n)) return n;
+  }
+  return pos;
+}
+
 function cross(ax: number, ay: number, bx: number, by: number): number {
   return ax * by - ay * bx;
 }
@@ -96,7 +119,7 @@ export function computeFloorBounds(museum: Museum, margin: number): Bounds {
 
 /**
  * Is `to` a valid teleport destination from `from`?
- * - on the floor (inside `bounds` when given),
+ * - on the floor (inside `bounds` when given, and where `contains` says so when given: the museum's inside),
  * - not inside / touching a wall (clearance thickness/2 + radius),
  * - the straight line from -> to does not cross a wall's thickness.
  */
@@ -107,9 +130,11 @@ export function isTeleportTargetValid(
   thickness: number,
   radius = PLAYER_RADIUS,
   bounds?: Bounds,
+  contains?: (p: Vec2) => boolean,
 ): boolean {
   if (!Number.isFinite(to.x) || !Number.isFinite(to.y)) return false;
   if (bounds && (to.x < bounds.minX || to.x > bounds.maxX || to.y < bounds.minY || to.y > bounds.maxY)) return false;
+  if (contains && !contains(to)) return false; // outside the museum (no floor there)
   const half = thickness / 2;
   for (const w of walls) {
     if (closestPointOnSegment(to, w.a, w.b).dist < half + radius) return false;

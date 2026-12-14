@@ -254,6 +254,7 @@ export class XRLocomotion {
         this.museum.settings.wallThickness,
         PLAYER_RADIUS,
         this.player.bounds,
+        this.player.inside?.contains,
       );
       if (valid) this.teleportTarget = to;
       this.marker.position.set(to.x, 0.01, to.y);

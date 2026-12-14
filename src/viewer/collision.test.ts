@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeArc, computeFloorBounds, isTeleportTargetValid, pushOut, resolveMove, segmentSegmentDistance } from './collision';
+import { computeArc, computeFloorBounds, isTeleportTargetValid, pushOut, resolveMove, resolveMoveInside, segmentSegmentDistance } from './collision';
 import { defaultMuseum } from '../shared/validate';
 import type { Wall } from '../shared/museum';
 
@@ -103,5 +103,26 @@ describe('computeArc', () => {
   });
   it('returns no hit when aimed straight up with a small budget', () => {
     expect(computeArc({ x: 0, y: 1, z: 0 }, { x: 0, y: 1, z: 0 }, 7, 9.8, 5).hit).toBeNull();
+  });
+});
+
+describe('inside-aware movement and teleport (T21)', () => {
+  // The inside is x < 5 (a stand-in for a museum whose east edge is open to the outside; no wall there).
+  const contains = (p: { x: number; y: number }) => p.x < 5;
+  it('a teleport target outside is invalid, inside is valid', () => {
+    const b = computeFloorBounds(defaultMuseum(), 20);
+    expect(isTeleportTargetValid({ x: 0, y: 0 }, { x: 3, y: 0 }, [], T, R, b, contains)).toBe(true);
+    expect(isTeleportTargetValid({ x: 0, y: 0 }, { x: 6, y: 0 }, [], T, R, b, contains)).toBe(false);
+    expect(isTeleportTargetValid({ x: 0, y: 0 }, { x: 6, y: 0 }, [], T, R, b)).toBe(true); // no inside plan: as before
+  });
+  it('walking onto an outside point is refused; sliding along the edge keeps the other axis', () => {
+    expect(resolveMoveInside({ x: 4.9, y: 0 }, { x: 0.5, y: 0 }, [], T, R, contains)).toEqual({ x: 4.9, y: 0 });
+    const s = resolveMoveInside({ x: 4.9, y: 0 }, { x: 0.5, y: 0.5 }, [], T, R, contains);
+    expect(s.x).toBeCloseTo(4.9);
+    expect(s.y).toBeCloseTo(0.5);
+    expect(resolveMoveInside({ x: 1, y: 0 }, { x: 0.5, y: 0 }, [], T, R, contains).x).toBeCloseTo(1.5);
+  });
+  it('from an outside point any move is allowed (nobody is trapped)', () => {
+    expect(resolveMoveInside({ x: 6, y: 0 }, { x: 0.5, y: 0 }, [], T, R, contains).x).toBeCloseTo(6.5);
   });
 });

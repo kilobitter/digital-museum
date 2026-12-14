@@ -8,6 +8,7 @@ import type { PaintingSlot } from './scene';
 import { decomposeCeiling, uncoveredSteps } from './surfaces';
 import { wallEnds, wallPieces, wallSpans } from './wallJoints';
 import { wallWindowCuts, type WindowCut } from './windowGeometry';
+import { computeInside } from './inside';
 
 const wall = (id: string, ax: number, ay: number, bx: number, by: number): Wall => ({ id, a: { x: ax, y: ay }, b: { x: bx, y: by } });
 const T = 0.2;
@@ -519,5 +520,79 @@ describe('contactShadowGeometry: windows (T19)', () => {
   });
   it('windows not passed to the geometry change nothing', () => {
     expect(build(withWin(win('a', 3, 1, 0, 2)))!.getAttribute('position').count).toBe(462);
+  });
+});
+
+describe('contactShadowGeometry: inside plan (T21)', () => {
+  const B = { x: -20, y: -20, w: 40, h: 40 };
+  const room = (x0: number, y0: number, x1: number, y1: number, id = 'r'): Wall[] => [
+    wall(`${id}n`, x0, y0, x1, y0), wall(`${id}e`, x1, y0, x1, y1), wall(`${id}s`, x1, y1, x0, y1), wall(`${id}w`, x0, y1, x0, y0),
+  ];
+  function make(m: Museum, useInside: boolean) {
+    const ends = wallEnds(m.walls);
+    const spans = wallSpans(m.walls, ends, T);
+    const profiles = new Map(m.walls.map((w) => [w.id, wallHeightProfile(m, w)]));
+    const pieces = wallPieces(m.walls, spans, profiles, T);
+    const inside = computeInside(m, B);
+    const plan = decomposeCeiling(B, m.settings.ceilingFinish, m.areas, m.settings.wallHeight, useInside ? inside : undefined);
+    const ceilings = m.settings.ceiling ? plan.groups : [];
+    return { geo: contactShadowGeometry({ museum: m, pieces, ends, ceilings, slots: [], inside: useInside ? inside : undefined }), inside };
+  }
+  const key = (t: Tri) => t.p.map((v) => `${v.x.toFixed(5)},${v.y.toFixed(5)},${v.z.toFixed(5)}`).sort().join('|');
+  const spawnIn = (m: Museum) => { m.settings.spawn = { x: 3, y: 2, yawDeg: 0 }; };
+  const closedRoom = () => museumWith(room(0, 0, 6, 4), spawnIn);
+
+  it('a closed room has nothing on the outer faces or outside the building', () => {
+    const { geo, inside } = make(closedRoom(), true);
+    expect(inside.fallback).toBe(false);
+    const eps = 1e-6;
+    for (const v of verts(geo!)) {
+      expect(v.p.x).toBeGreaterThanOrEqual(-T / 2 - eps);
+      expect(v.p.x).toBeLessThanOrEqual(6 + T / 2 + eps);
+      expect(v.p.z).toBeGreaterThanOrEqual(-T / 2 - eps);
+      expect(v.p.z).toBeLessThanOrEqual(4 + T / 2 + eps);
+    }
+    // and the outer wall faces (x = -0.1 ... ) carry no triangle at all
+    const onOuterFace = tris(geo!).filter((t) => t.p.every((v) => Math.abs(v.x - (-T / 2 - GAP)) < 1e-6) || t.p.every((v) => Math.abs(v.z - (-T / 2 - GAP)) < 1e-6));
+    expect(onOuterFace).toEqual([]);
+    expect(make(closedRoom(), false).geo!.getAttribute('position').count).toBeGreaterThan(geo!.getAttribute('position').count);
+  });
+  it('every triangle of a closed room is one of the triangles without an inside plan (subset)', () => {
+    const m = closedRoom();
+    const old = new Set(tris(make(m, false).geo!).map(key));
+    const fresh = tris(make(m, true).geo!);
+    expect(fresh.length).toBeGreaterThan(0);
+    for (const t of fresh) expect(old.has(key(t))).toBe(true);
+  });
+  it('the inner faces keep their strips exactly: a room with a wall touching its inside, nothing is lost', () => {
+    // Everything on a wall's inner side that the old output had is still there.
+    const m = closedRoom();
+    const count = (g: THREE.BufferGeometry, pred: (t: Tri) => boolean) => tris(g).filter(pred).length;
+    const inner = (t: Tri) => t.p.every((v) => v.x > 0 && v.x < 6 && v.z > 0 && v.z < 4);
+    expect(count(make(m, true).geo!, inner)).toBe(count(make(m, false).geo!, inner));
+  });
+  it('a fallback museum (the entrance gap uncovered) gives output identical to the old implementation', () => {
+    const m = museumWith([wall('n', 0, 0, 6, 0), wall('e1', 6, 0, 6, 1), wall('e2', 6, 3, 6, 4), wall('s', 6, 4, 0, 4), wall('w', 0, 4, 0, 0)], spawnIn);
+    const a = make(m, true), b = make(m, false);
+    expect(a.inside.fallback).toBe(true);
+    expect(Array.from(a.geo!.getAttribute('position').array)).toEqual(Array.from(b.geo!.getAttribute('position').array));
+    expect(Array.from(a.geo!.getAttribute('color').array)).toEqual(Array.from(b.geo!.getAttribute('color').array));
+  });
+  it('a wall face next to an area-covered terrace keeps its strips (the floor there exists)', () => {
+    const m = museumWith(room(0, 0, 6, 4), (x) => {
+      spawnIn(x);
+      x.areas = [{ id: 't', name: 't', rect: { x: 6.1, y: 0, w: 2, h: 4 }, floor: { color: '#fff', tileSize: 1 } }];
+    });
+    const { geo } = make(m, true);
+    const east = tris(geo!).filter((t) => horizontal(t) && t.c.x > 6.1 && t.c.x < 8.1 && Math.abs(t.c.z - 2) < 1.5);
+    expect(east.length).toBeGreaterThan(0);
+  });
+  it('a free-standing wall end beside the outside draws no floor fan over it', () => {
+    // a room whose east wall stops 0.2 short of the south wall: its free end faces the outside gap, which is covered by no area
+    const m = museumWith([wall('n', 0, 0, 6, 0), wall('e', 6, 0, 6, 3), wall('s', 6.2, 4, 0, 4), wall('w', 0, 4, 0, 0)], spawnIn);
+    m.areas = [{ id: 'cover', name: 'cover', rect: { x: 5.9, y: 3, w: 0.4, h: 1 }, floor: { color: '#fff', tileSize: 1 } }];
+    const { geo, inside } = make(m, true);
+    expect(inside.fallback).toBe(false);
+    for (const t of tris(geo!).filter((t) => horizontal(t) && t.c.y < 0.1)) expect(inside.contains({ x: t.c.x, y: t.c.z })).toBe(true);
   });
 });

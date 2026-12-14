@@ -8,6 +8,12 @@ export const LAYER_STEP = 0.001;
 
 export interface Rect { x: number; y: number; w: number; h: number }
 
+/** What decomposeCeiling needs to know about the inside of the museum (an InsidePlan from inside.ts fits). */
+export interface InsideLike {
+  rects: readonly Rect[];
+  contains(p: Vec2): boolean;
+}
+
 /**
  * A horizontal quad over `rect` (plan coords; world x = plan x, world z = plan y) at height `y`.
  * UVs are world-aligned: u = x / tileSize; v = -z / tileSize for a floor (facing up) and
@@ -114,24 +120,27 @@ const STEP_EPS = 1e-6;
  * area with `ceiling`/`openSky` covering it, else the `base` finish, and independently its height from the top-most
  * area with `roomHeight`, else `baseHeight`. Cells of equal finish and height are merged along rows and then across
  * identical row spans, so the number of rects stays small. Floor-only areas are ignored. Where neighbouring cells
- * both have a ceiling at different heights a `step` closes the gap.
+ * both have a ceiling at different heights a `step` closes the gap. With `plan` (the part of the plan that is inside the
+ * museum), the grid also follows the edges of the inside rects and every cell outside them is open sky: no ceiling, no step.
  */
-export function decomposeCeiling(bounds: Rect, base: Finish, areas: readonly Area[], baseHeight: number): CeilingPlan {
+export function decomposeCeiling(bounds: Rect, base: Finish, areas: readonly Area[], baseHeight: number, plan?: InsideLike): CeilingPlan {
   const rel = areas.filter((a) => a.ceiling || a.openSky || a.roomHeight !== undefined);
-  const edges = (lo: number, hi: number, get: (a: Area) => [number, number]): number[] => {
+  const edges = (lo: number, hi: number, get: (a: Area) => [number, number], extra: number[] = []): number[] => {
     const v = [lo, hi];
+    for (const e of extra) if (e > lo + EPS && e < hi - EPS) v.push(e);
     for (const a of rel) for (const e of get(a)) if (e > lo + EPS && e < hi - EPS) v.push(e);
     v.sort((p, q) => p - q);
     return v.filter((e, i) => i === 0 || e - v[i - 1] > EPS);
   };
-  const xs = edges(bounds.x, bounds.x + bounds.w, (a) => [a.rect.x, a.rect.x + a.rect.w]);
-  const ys = edges(bounds.y, bounds.y + bounds.h, (a) => [a.rect.y, a.rect.y + a.rect.h]);
+  const xs = edges(bounds.x, bounds.x + bounds.w, (a) => [a.rect.x, a.rect.x + a.rect.w], plan?.rects.flatMap((r) => [r.x, r.x + r.w]));
+  const ys = edges(bounds.y, bounds.y + bounds.h, (a) => [a.rect.y, a.rect.y + a.rect.h], plan?.rects.flatMap((r) => [r.y, r.y + r.h]));
 
   const finishes = new Map<string, Finish>([[finishId(base), base]]);
   const OPEN = 'open';
   const inside = (r: Rect, cx: number, cy: number) => cx > r.x && cx < r.x + r.w && cy > r.y && cy < r.y + r.h;
   interface Cell { key: string; fid: string; height: number }
   const pick = (cx: number, cy: number): Cell => {
+    if (plan && !plan.contains({ x: cx, y: cy })) return { key: OPEN, fid: OPEN, height: baseHeight };
     let fid: string | null = null;
     for (let i = rel.length - 1; i >= 0 && fid === null; i--) {
       const a = rel[i];

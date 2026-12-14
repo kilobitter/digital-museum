@@ -3,7 +3,8 @@ import * as THREE from 'three';
 import type { Museum, Vec2 } from '../shared/museum';
 import { yawToRotationY } from '../shared/geometry';
 import type { StartPose } from '../shared/startPose';
-import { PLAYER_RADIUS, resolveMove, pushOut, type Bounds } from './collision';
+import { PLAYER_RADIUS, resolveMoveInside, pushOut, type Bounds } from './collision';
+import type { InsidePlan } from './inside';
 
 export const EYE_HEIGHT = 1.6;
 
@@ -18,6 +19,8 @@ export class Player {
     private museum: Museum,
     readonly bounds: Bounds,
     start?: StartPose,
+    /** Where the floor is; walking onto an outside point is refused. Without it only walls and the bounds apply. */
+    readonly inside?: InsidePlan,
   ) {
     this.rig.name = 'rig';
     this.rig.add(camera);
@@ -47,10 +50,10 @@ export class Player {
     return { x: tmp.x, y: tmp.z };
   }
 
-  /** Move the head by a plan-space delta with wall collision + sliding. */
+  /** Move the head by a plan-space delta with wall collision + sliding; it never steps from the inside to the outside. */
   moveBy(delta: Vec2): void {
     const head = this.headPlan();
-    const next = resolveMove(head, delta, this.museum.walls, this.museum.settings.wallThickness, PLAYER_RADIUS);
+    const next = resolveMoveInside(head, delta, this.museum.walls, this.museum.settings.wallThickness, PLAYER_RADIUS, this.inside?.contains);
     this.rig.position.x += next.x - head.x;
     this.rig.position.z += next.y - head.y;
   }
