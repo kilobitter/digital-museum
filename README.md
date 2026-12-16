@@ -210,7 +210,8 @@ not meant to be used from the headset.
 
 ## Controls
 - Headset: right stick forward = teleport, right stick sideways = snap turn, left X button = switch
-  between teleporting and smooth walking (left stick).
+  between teleporting and smooth walking (left stick). Hold either trigger for 5 seconds to go back to
+  the start point (a countdown shows after 1 second; letting go cancels it).
 - Desktop: WASD or arrow keys to move, mouse to look (click to capture the mouse, Esc to release).
 
 ## Content guidance

@@ -6,11 +6,14 @@ import { computeArc, isTeleportTargetValid, PLAYER_RADIUS } from './collision';
 import type { Player } from './player';
 import type { Museum } from '../shared/museum';
 import { recentreCorrection } from './recentre';
+import { HoldTimer } from './holdTimer';
 
 const SNAP_RAD = (30 * Math.PI) / 180;
 const SMOOTH_SPEED = 1.4;
 const DEADZONE = 0.15;
 const ARC_POINTS = 41;
+const RESET_HOLD = 5; // seconds a trigger is held to go back to the start
+const RESET_HINT = 1; // the countdown shows after this long, so a short squeeze shows nothing
 
 function axes(gp: Gamepad): { x: number; y: number } {
   const a = gp.axes;
@@ -72,6 +75,8 @@ export class XRLocomotion {
   private snapReady = true;
   private needsRecentre = true;
   private framesSinceStart = 0;
+  private resetHold = new HoldTimer(RESET_HOLD);
+  private resetShown = 0; // the countdown number on the HUD, 0 = none
   private hud: Hud;
   private v1 = new THREE.Vector3();
   private v2 = new THREE.Vector3();
@@ -123,6 +128,8 @@ export class XRLocomotion {
     this.aiming = false;
     this.snapReady = true;
     this.xWasDown = false;
+    this.resetHold.reset();
+    this.resetShown = 0;
     this.hud.show('Right stick: forward = teleport, sideways = turn · X: smooth walking', performance.now() / 1000, 6);
   }
 
@@ -149,14 +156,7 @@ export class XRLocomotion {
     // inside renderer.render(), i.e. after this update(), so frame 1 still holds the stale desktop pose.
     this.framesSinceStart++;
     if (this.needsRecentre && this.framesSinceStart >= 2) {
-      this.player.rig.updateMatrixWorld(true);
-      this.player.camera.getWorldPosition(this.v1);
-      this.player.camera.getWorldDirection(this.v2);
-      const start = this.player.start; // the spawn, or the `?at` position
-      const c = recentreCorrection({ x: this.v2.x, y: this.v2.z }, start.yawDeg);
-      this.player.turn(c.dyaw); // rotate about the head
-      this.player.placeHeadAt({ x: start.x, y: start.y });
-      if (this.v1.y < 0.3) this.player.rig.position.y = 1.6; // reference space is eye-level, not floor-level
+      this.recentre();
       this.needsRecentre = false;
     }
 
@@ -180,6 +180,28 @@ export class XRLocomotion {
       this.hud.show(this.smooth ? 'Smooth walking (left stick) · X to switch back' : 'Teleport mode · X for smooth walking', now);
     }
     this.xWasDown = xDown;
+
+    // Hold either trigger for RESET_HOLD seconds: back to the start, facing its direction (a lost visitor, or a guide
+    // handing the headset to the next one). A countdown shows after RESET_HINT; letting go early cancels it.
+    const trigger = (gp: Gamepad | null) => !!gp?.buttons[0]?.pressed;
+    const hold = this.resetHold.update(trigger(left) || trigger(right), now);
+    if (hold.fire) {
+      if (this.aiming) this.endAim();
+      this.recentre();
+      this.resetShown = 0;
+      this.hud.show('Back at the start', now, 2);
+      return;
+    }
+    if (hold.held >= RESET_HINT) {
+      const remaining = Math.ceil(RESET_HOLD - hold.held);
+      if (remaining !== this.resetShown) {
+        this.resetShown = remaining;
+        this.hud.show(`Keep holding to return to the start · ${remaining}`, now, 1.5);
+      }
+    } else if (this.resetShown !== 0) {
+      this.resetShown = 0;
+      this.hud.hide();
+    }
 
     // smooth walking, head-relative
     if (this.smooth && left) {
@@ -223,6 +245,18 @@ export class XRLocomotion {
     } else if (this.aiming) {
       this.endAim();
     }
+  }
+
+  /** Face the start direction and put the head on the start point (the spawn, or the `?at` position). */
+  private recentre(): void {
+    this.player.rig.updateMatrixWorld(true);
+    this.player.camera.getWorldPosition(this.v1);
+    this.player.camera.getWorldDirection(this.v2);
+    const start = this.player.start;
+    const c = recentreCorrection({ x: this.v2.x, y: this.v2.z }, start.yawDeg);
+    this.player.turn(c.dyaw); // rotate about the head
+    this.player.placeHeadAt({ x: start.x, y: start.y });
+    if (this.v1.y < 0.3) this.player.rig.position.y = 1.6; // reference space is eye-level, not floor-level
   }
 
   private aim(): void {
