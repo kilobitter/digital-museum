@@ -1,5 +1,5 @@
 // WebXR locomotion: teleport arc (right stick forward), snap turn (right stick sideways),
-// smooth walking (left stick, toggled with the left X button). Everything is defensive:
+// smooth walking (left stick, on by default, toggled with the left X button). Everything is defensive:
 // gamepads / handedness may be missing or arrive late.
 import * as THREE from 'three';
 import { computeArc, isTeleportTargetValid, PLAYER_RADIUS } from './collision';
@@ -64,7 +64,7 @@ class Hud {
 }
 
 export class XRLocomotion {
-  smooth = false;
+  smooth = true; // left-stick walking is on by default; X switches it off (teleport only)
   private controllers: THREE.Group[] = [];
   private arcLine: THREE.Line;
   private arcPositions = new Float32Array(ARC_POINTS * 3);
@@ -130,7 +130,7 @@ export class XRLocomotion {
     this.xWasDown = false;
     this.resetHold.reset();
     this.resetShown = 0;
-    this.hud.show('Right stick: forward = teleport, sideways = turn · X: smooth walking', performance.now() / 1000, 6);
+    this.hud.show('Left stick: walk · right stick: turn, forward = teleport · X: walking off', performance.now() / 1000, 6);
   }
 
   onSessionEnd(): void {
@@ -177,7 +177,7 @@ export class XRLocomotion {
     const xDown = !!left && left.buttons.length > 4 && left.buttons[4].pressed;
     if (xDown && !this.xWasDown) {
       this.smooth = !this.smooth;
-      this.hud.show(this.smooth ? 'Smooth walking (left stick) · X to switch back' : 'Teleport mode · X for smooth walking', now);
+      this.hud.show(this.smooth ? 'Smooth walking (left stick) · X for teleport only' : 'Teleport only (right stick forward) · X for smooth walking', now);
     }
     this.xWasDown = xDown;
 
