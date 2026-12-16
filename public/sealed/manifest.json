@@ -5,7 +5,7 @@
     "name": "PBKDF2",
     "hash": "SHA-256",
     "iterations": 600000,
-    "salt": "k3hwWnyAu8xerGseywOP5Q=="
+    "salt": "g4vRf9z2LDWKX3mSIPpqwA=="
   },
   "cipher": "AES-GCM"
 }
